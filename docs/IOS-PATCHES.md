@@ -88,3 +88,7 @@ and Zebra's home screen no longer shows Demo Mode. Installing a package was not 
 
 The first version changed the child's uid without moving it between the per-uid process counts, which `exit` decrements: after some root
 commands the saved system panicked with `chgproccnt: lost user` (kern_proc.c). The counts are now moved as `setresuid` does.
+
+Fixed kernel (CI run 46182579217), test copy: `bonito/userland/persona-stress`, run as `mobile` by a LaunchDaemon, started 600 root
+children this way; all ran as root, no panic. An earlier run with a first version of the program logged only 503 spawns and no verdict
+(cause unknown). The program was not run against the faulty kernel.
