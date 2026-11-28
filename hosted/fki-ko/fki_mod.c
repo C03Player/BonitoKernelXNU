@@ -71,6 +71,7 @@ typedef struct page *(*alloc_contig_fn)(unsigned long nr_pages, gfp_t gfp, int n
 typedef void (*free_contig_fn)(unsigned long pfn, unsigned long nr_pages);
 static alloc_contig_fn p_alloc_contig;
 static free_contig_fn p_free_contig;
+static int (*p_alloc_range)(unsigned long, unsigned long, acr_flags_t, gfp_t);
 struct cma;
 static struct cma **p_cma_area;	/* the default CMA area (cma= on the command line), if any */
 static struct page *(*p_cma_alloc)(struct cma *, unsigned long, unsigned int, bool);	/* not exported on every kernel */
@@ -98,6 +99,9 @@ static int fki_resolve(void)
 	if (!p_alloc_contig)
 		p_alloc_contig = (alloc_contig_fn)lookup("alloc_contig_pages");
 	p_free_contig = (free_contig_fn)lookup("free_contig_range");
+	p_alloc_range = (void *)lookup("alloc_contig_range_noprof");
+	if (!p_alloc_range)
+		p_alloc_range = (void *)lookup("alloc_contig_range");
 	p_cma_area = (struct cma **)lookup("dma_contiguous_default_area");
 	p_cma_alloc = (void *)lookup("cma_alloc");
 	p_cma_release = (void *)lookup("cma_release");
@@ -609,6 +613,27 @@ int fki_contig_alloc(unsigned long size, struct fki_region *r)
 	return 0;
 }
 EXPORT_SYMBOL(fki_contig_alloc);
+
+int fki_range_alloc(unsigned long base, unsigned long size, struct fki_region *r)
+{
+	unsigned long pfn = PHYS_PFN(base), n = ALIGN(size, SZ_2M) >> PAGE_SHIFT;
+	int err = fki_resolve();
+
+	if (err)
+		return err;
+	if (!p_alloc_range || !p_free_contig || (base & (SZ_2M - 1)) || !pfn_valid(pfn) || !pfn_valid(pfn + n - 1))
+		return -EINVAL;
+	err = p_alloc_range(pfn, pfn + n, ACR_FLAGS_NONE, GFP_KERNEL | __GFP_NOWARN);
+	if (err)
+		return -ENOMEM;
+	r->pa = base;
+	r->size = n << PAGE_SHIFT;
+	r->va = phys_to_virt(base);
+	memset(r->va, 0, r->size);
+	r->handle = pfn_to_page(pfn);
+	return 0;
+}
+EXPORT_SYMBOL(fki_range_alloc);
 
 void fki_contig_free(struct fki_region *r)
 {

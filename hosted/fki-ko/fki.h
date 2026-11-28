@@ -62,6 +62,8 @@ int fki_random_wait(void);
  */
 int fki_contig_alloc(unsigned long size, struct fki_region *r);
 void fki_contig_free(struct fki_region *r);
+/* the block at a given physical address (fails if Linux cannot clear it); freed with fki_contig_free */
+int fki_range_alloc(unsigned long base, unsigned long size, struct fki_region *r);
 /*
  * The top foreign window: the L1 table that Linux's TTBR1 L0 entry for va points to. A foreign kernel may
  * own L1 entries Linux leaves empty in that table; fki_window_set installs one (then a full TLB flush).

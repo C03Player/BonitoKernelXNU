@@ -3866,6 +3866,21 @@ index bd099f8..03d89b6 100644
  
  		// Generate a VA for the commpage text with the same root and twig index as data
  		// comm page, but with new leaf index we've just generated.
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+index 2883f63..bf61a31 100644
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -74,7 +74,9 @@ extern pmap_paddr_t vm_first_phys, vm_last_phys;
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
+-	return (pa >= vm_first_phys) && (pa < vm_last_phys);
++	/* LINUX64: the hole between the two blocks of DRAM is not ours */
++	extern uint64_t linux64_hole_start, linux64_hole_end;
++	return (pa >= vm_first_phys) && (pa < vm_last_phys) && !((pa >= linux64_hole_start) && (pa < linux64_hole_end));
+ }
+ 
+ /**
 diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
 index 5989b48..2ed9325 100644
 --- a/osfmk/arm/rtclock.c
@@ -3903,7 +3918,7 @@ index 5989b48..2ed9325 100644
  		/* Log the interrupt service latency (-ve value expected by tool) */
  		KDBG_RELEASE(DECR_TRAP_LATENCY | DBG_FUNC_NONE,
 diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
-index cd7cc4c..5910137 100644
+index cd7cc4c..afc13be 100644
 --- a/osfmk/arm64/arm_vm_init.c
 +++ b/osfmk/arm64/arm_vm_init.c
 @@ -27,6 +27,7 @@
@@ -3914,7 +3929,38 @@ index cd7cc4c..5910137 100644
  #include <debug.h>
  
  #include <kern/assert.h>
-@@ -1825,7 +1826,7 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+@@ -126,6 +127,12 @@ SECURITY_READ_ONLY_LATE(vm_offset_t) vm_kernelcache_top;
+ SECURITY_READ_ONLY_LATE(unsigned long) gVirtBase;
+ SECURITY_READ_ONLY_LATE(unsigned long) gPhysBase;
+ SECURITY_READ_ONLY_LATE(unsigned long) gPhysSize;
++/*
++ * LINUX64: DRAM given as two blocks of host memory: gPhysBase..gPhysBase+gPhysSize spans both and the hole between them, which is not
++ * ours (/chosen "linux64-dram-hole": base, size). It is left out of the physical aperture, is not "valid" to the pmap and is never freed.
++ */
++SECURITY_READ_ONLY_LATE(uint64_t) linux64_hole_start;
++SECURITY_READ_ONLY_LATE(uint64_t) linux64_hole_end;
+ SECURITY_READ_ONLY_LATE(unsigned long) gT0Sz = T0SZ_BOOT;
+ SECURITY_READ_ONLY_LATE(unsigned long) gT1Sz = T1SZ_BOOT;
+ 
+@@ -1600,8 +1607,15 @@ arm_vm_physmap_init(boot_args *args)
+ 	arm_vm_page_granular_RWNX(end_kern, phystokv(args->topOfKernelData) - end_kern,
+ 	    ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); /* Device Tree (if not locked down), RAM Disk (if present), bootArgs */
+ 
+-	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+-	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
++	if (linux64_hole_end) {
++		arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
++		    linux64_hole_start - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++		arm_vm_physmap_slide(temp_ptov_table, (linux64_hole_end - gPhysBase + gVirtBase),
++		    real_avail_end - linux64_hole_end, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++	} else {
++		arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
++		    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
++	}
+ 
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+@@ -1825,7 +1839,7 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
  #define ARM64_PHYSMAP_ALIGNMENT_PADDING (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE)
  #endif
  
@@ -3923,7 +3969,32 @@ index cd7cc4c..5910137 100644
  /*
   * The reserved low-globals/kernel region is excluded from VM allocation.
   * Use the otherwise empty 32MB block above low globals and below gVirtBase
-@@ -2180,20 +2181,30 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -1885,6 +1899,24 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 * in units of the hardware page size and should not need similar treatment.
+ 	 */
+ 	gPhysSize = mem_size = ((gPhysBase + args->memSize) & ~PAGE_MASK) - gPhysBase;
++	if (linux64_hook) {
++		DTEntry chosen;
++		void const *prop;
++		unsigned int size;
++
++		if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
++		    SecureDTGetProperty(chosen, "linux64-dram-hole", &prop, &size) == kSuccess && size == 16) {
++			uint64_t base = ((const uint64_t *)prop)[0], len = ((const uint64_t *)prop)[1];
++
++			/* above the boot data, inside the span, on 32 MB boundaries (the widest mappings of the aperture) */
++			if (len == 0 || ((base | len) & 0x1ffffffULL) || base <= args->topOfKernelData ||
++			    base + len >= gPhysBase + mem_size) {
++				panic("linux64: bad DRAM hole 0x%llx + 0x%llx", base, len);
++			}
++			linux64_hole_start = base;
++			linux64_hole_end = base + len;
++		}
++	}
+ 
+ 	mem_actual = args->memSizeActual ? args->memSizeActual : mem_size;
+ 
+@@ -2180,20 +2212,30 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  
  	arm_set_user_tbi();
  
@@ -3958,7 +4029,18 @@ index cd7cc4c..5910137 100644
  
  	flush_mmu_tlb();
  	sweet_early_mark(10, "TTBR0 off; TLB flushed");
-@@ -2260,9 +2271,14 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2250,8 +2292,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		flush_mmu_tlb();
+ 	}
+ 
+-	sane_size = mem_size - (avail_start - gPhysBase);
+-	max_mem = mem_size;
++	sane_size = mem_size - (avail_start - gPhysBase) - (linux64_hole_end - linux64_hole_start);
++	max_mem = mem_size - (linux64_hole_end - linux64_hole_start);
+ 	vm_kernel_slid_base = segLOWESTTEXT;
+ 	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
+ 	vm_kernel_stext = segTEXTB;
+@@ -2260,9 +2302,14 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  		vm_kernel_etext = segTEXTEXECB + segSizeTEXTEXEC;
  		vm_kernel_slid_top = vm_slinkedit;
  	} else {
@@ -5612,6 +5694,47 @@ index e5a6f9f..71fa77c 100644
  	vm_map_offset_t va;
  	kern_return_t   kr;
  	struct vm_map_corpse_footprint_header *footprint_header;
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index 6394730..94841ea 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -1391,6 +1391,17 @@ uint64_t secluded_shutoff_headroom = 150 * 1024 * 1024; /* original value from N
+ #if defined(__arm64__)
+ extern void patch_low_glo_vm_page_info(void *, void *, uint32_t);
+ unsigned int vm_first_phys_ppnum = 0;
++
++/* LINUX64: a page of the hole in DRAM (arm_vm_init.c): it has a vm_page, since the array is indexed by page number, and is never free */
++static bool
++linux64_hole_page(ppnum_t pn)
++{
++	extern uint64_t linux64_hole_start, linux64_hole_end;
++	uint64_t pa = ptoa_64(pn);
++
++	return pa >= linux64_hole_start && pa < linux64_hole_end;
++}
++
+ #endif
+ 
+ void vm_page_release_startup(vm_page_t mem);
+@@ -1570,7 +1581,7 @@ pmap_startup(
+ 		if (fill) {
+ 			fillPage(phys_page, fillval);
+ 		}
+-		if (vm_himemory_mode) {
++		if (vm_himemory_mode && !linux64_hole_page(phys_page)) {
+ 			vm_page_release_startup(&vm_pages[i]);
+ 		}
+ 	}
+@@ -1578,7 +1589,8 @@ pmap_startup(
+ 
+ 	if (!vm_himemory_mode) {
+ 		do {
+-			if (!VMP_ERROR_GET(&vm_pages[--i])) {               /* skip retired pages */
++			if (!VMP_ERROR_GET(&vm_pages[--i]) &&               /* skip retired pages */
++			    !linux64_hole_page(VM_PAGE_GET_PHYS_PAGE(&vm_pages[i]))) {
+ 				vm_page_release_startup(&vm_pages[i]);
+ 			}
+ 		} while (i != 0);
 diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
 index 65144c7..f931cd6 100644
 --- a/pexpert/arm/pe_kprintf.c

@@ -237,12 +237,25 @@ static u64_t gpu_pool_pa, gpu_pool_size;
 static int gpu_split;
 module_param(gpu_split, int, 0444);
 static struct fki_region gpu_region;
+/*
+ * low_mb > 0: XNU's DRAM is two blocks, one of low_mb MiB at low_base (the image and the boot data go there) and the ram_mb block above it.
+ * XNU is told one DRAM from low_base to the end of the upper block, with the hole between them (/chosen "linux64-dram-hole"; the kernel
+ * must know it). Needs gpu_split=1. img.region is then the low block.
+ */
+static unsigned long low_base = 0xe0000000;
+module_param(low_base, ulong, 0444);
+static int low_mb;
+module_param(low_mb, int, 0444);
+static struct fki_region high_region;
+static u64_t hole[2];
 
 
 /* Walk XNU's kernel tables (inside its contiguous DRAM) for va and log the descriptors. */
 static unsigned long long *tbl_va(u64_t desc)
 {
 	u64_t pa = desc & 0x0000fffffffff000ULL;
+	if (high_region.va && pa >= high_region.pa && pa < high_region.pa + high_region.size)
+		return (unsigned long long *)((char *)high_region.va + (pa - high_region.pa));
 	if (pa < img.region.pa || pa >= img.region.pa + img.region.size) return 0;
 	return (unsigned long long *)((char *)img.region.va + (pa - img.region.pa));
 }
@@ -883,6 +896,7 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 	adt_prop_str(&a, "name", "chosen");
 	adt_prop_u64(&a, "dram-base", phys);
 	adt_prop_u64(&a, "dram-size", size);
+	if (hole[1]) adt_prop(&a, "linux64-dram-hole", hole, sizeof(hole));
 	if (gpu_pool_size) {
 		u64_t pool[2] = { gpu_pool_pa, gpu_pool_size };
 		adt_prop(&a, "linux64-gpu-pool", pool, sizeof(pool));
@@ -1009,7 +1023,7 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 	ba->virtBase = (u64_t)base_va;
 	ba->physBase = phys;
 	ba->memSize = size;
-	ba->memSizeActual = size;
+	ba->memSizeActual = size - hole[1];
 	ba->topOfKernelData = phys + ((off_dt + dt_len + 0x3fff) & ~0x3fffULL);
 	if (rd_size) {
 		x_memcpy(base_va + off_rd, rd_data, rd_size);
@@ -1349,16 +1363,51 @@ static int run_m2b(void)
 	if (img.vmlow < 0xffffffe000000000ULL) { logs("xnu: unexpected link address"); return -22; }
 	u64_t image_off = img.vmlow - XNU_WINDOW_BASE;
 	u64_t want = image_off + image_size + 0x60000 + BOOT_EXTRA + ((u64_t)ram_mb << 20) + (gpu_split ? 0 : (u64_t)gpu_pool_mb << 20);
-	int err = fki_contig_alloc(want, &img.region);
-	if (err) { logkv("xnu: contiguous allocation failed, err", (u64_t)err); return err; }
+	int err;
+	if (low_mb) {
+		if (!gpu_split || (low_base & 0x1ffffffULL) || (low_mb & 31) || low_mb < 256) {
+			logs("xnu: low_mb needs gpu_split=1, at least 256 MiB, and 32 MiB alignment"); return -22;
+		}
+		/* the fixed block first: the others can go anywhere */
+		err = fki_range_alloc(low_base, (u64_t)low_mb << 20, &img.region);
+		if (err) { logkv("xnu: contiguous allocation failed (low block), err", (u64_t)err); return err; }
+		err = fki_contig_alloc((u64_t)ram_mb << 20, &high_region);
+		if (!err) {
+			u64_t low_end = img.region.pa + img.region.size;
+			hole[0] = low_end;
+			hole[1] = high_region.pa - low_end;
+			if (!high_region.va || high_region.pa <= low_end || ((high_region.pa | low_end) & 0x1ffffffULL) ||
+			    want - ((u64_t)ram_mb << 20) + (64ULL << 20) > img.region.size) {
+				logkv("xnu: the two blocks do not fit together, upper at", high_region.pa);
+				fki_contig_free(&high_region);
+				err = -22;
+			}
+		}
+		if (err) {
+			logkv("xnu: contiguous allocation failed (upper block), err", (u64_t)err);
+			fki_contig_free(&img.region);
+			return err;
+		}
+		logkv("xnu: upper block at phys", high_region.pa);
+		logkv("xnu: upper block size", high_region.size);
+	} else {
+		err = fki_contig_alloc(want, &img.region);
+		if (err) { logkv("xnu: contiguous allocation failed, err", (u64_t)err); return err; }
+	}
 	logkv("xnu: contiguous DRAM at phys", img.region.pa);
 	logkv("xnu: contiguous DRAM size", img.region.size);
 	if (img.region.pa & 0x1fffff) { logs("xnu: region not 2 MiB aligned"); return -22; }
 	if (gpu_split && gpu_pool_mb) {
 		err = fki_contig_alloc((u64_t)gpu_pool_mb << 20, &gpu_region);
-		if (!err && (!gpu_region.va || (gpu_region.pa & 0x1fffff))) { fki_contig_free(&gpu_region); err = -22; }
+		if (!err && (!gpu_region.va || (gpu_region.pa & 0x1fffff) ||
+		    (high_region.va && gpu_region.pa + gpu_region.size > img.region.pa &&
+		     gpu_region.pa < high_region.pa + high_region.size))) {	/* never inside XNU's DRAM or its hole */
+			fki_contig_free(&gpu_region);
+			err = -22;
+		}
 		if (err) {	/* a failed load is never unloaded: give XNU's block back for the next try */
 			logkv("xnu: contiguous allocation failed (GPU pool), err", (u64_t)err);
+			if (high_region.va) fki_contig_free(&high_region);
 			fki_contig_free(&img.region);
 			return err;
 		}
@@ -1420,7 +1469,7 @@ static int run_m2b(void)
 	} else if (gpu_pool_size) {
 		logs("xnu: GPU pool has no Linux mapping: not cleaned from the CPU caches");
 	}
-	struct boot_args_v2 *ba = build_boot(base, img.region.pa, img.region.size - pool_in_ram, image_off, image_size);
+	struct boot_args_v2 *ba = build_boot(base, img.region.pa, high_region.va ? high_region.pa + high_region.size - img.region.pa : img.region.size - pool_in_ram, image_off, image_size);
 	if (!ba) return -22;
 	return enter_arm_init(ba);
 }
@@ -1536,6 +1585,7 @@ static void __exit xnu_exit(void)
 	}
 	if (mode == 3) {
 		if (img.region.va) fki_contig_free(&img.region);
+		if (high_region.va) fki_contig_free(&high_region);
 		if (gpu_region.va) fki_contig_free(&gpu_region);
 		if (l2page.va) fki_contig_free(&l2page);
 	} else if (img.region.va) fki_region_free(&img.region);
