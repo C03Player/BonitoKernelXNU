@@ -75,3 +75,10 @@ for `MTLPixelFormatRGB8_444_2P` (surface format `_RB4`), which the metal2vulkan 
 those surfaces BGRA in the kernel did not help (the format is chosen before). Without a Metal device for `chronod` (tried on the test
 copy with an immutable client list) the widgets are drawn, so the kernel's list no longer names `chronod` or widget extensions. Open: many
 widget programs are killed at boot for taking too long to start ("extension check-in timeout").
+
+## Zebra in "Demo Mode" (2026-11-28)
+
+Zebra starts `/var/jb/usr/bin/id -u` as root with `posix_spawnattr_set_persona_np(99, OVERRIDE)` and installs nothing unless it answers
+`0`. The kernel returned `ESRCH` for a persona that does not exist, and nothing here creates persona 99 (inferred from the source and the
+missing `exec id`). The hosted kernel now applies the override uid/gid alone in that case; the `com.apple.private.persona-mgmt`
+entitlement is still required.

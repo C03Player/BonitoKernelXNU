@@ -1671,6 +1671,57 @@ index bb2a2bf..a225d63 100644
  	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
  	bsd_utaskbootstrap();
  
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index f4feeeb..fbf156c 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -3137,6 +3137,16 @@ spawn_validate_persona(struct _posix_spawn_persona_info *px_persona)
+ 
+ 	persona = persona_lookup(px_persona->pspi_id);
+ 	if (!persona) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		/*
++		 * Package managers start their root tools "in persona 99" with
++		 * override credentials. Nothing creates that persona here, so
++		 * only the credentials are applied (spawn_persona_adopt).
++		 */
++		if (px_persona->pspi_flags & POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE) {
++			goto out;
++		}
++#endif
+ 		error = ESRCH;
+ 		goto out;
+ 	}
+@@ -3162,6 +3172,9 @@ spawn_persona_adopt(proc_t p, struct _posix_spawn_persona_info *px_persona)
+ 	 */
+ 	persona = persona_lookup(px_persona->pspi_id);
+ 	if (!persona) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		if (!(px_persona->pspi_flags & POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE))
++#endif
+ 		return ESRCH;
+ 	}
+ 
+@@ -3189,6 +3202,19 @@ spawn_persona_adopt(proc_t p, struct _posix_spawn_persona_info *px_persona)
+ 		    px_persona->pspi_gmuid);
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (!persona) {
++		proc_update_label(p, false, ^kauth_cred_t (__unused kauth_cred_t old) {
++			kauth_cred_ref(cred);
++			return cred;
++		});
++		set_security_token(p);
++		printf("SWEET persona %u missing: pid %d runs as uid %u\n",
++		    px_persona->pspi_id, proc_pid(p), kauth_cred_getuid(cred));
++		kauth_cred_unref(&cred);
++		return 0;
++	}
++#endif
+ 	ret = persona_proc_adopt(p, persona, cred);
+ 
+ 	kauth_cred_unref(&cred);
 diff --git a/bsd/kern/linux64_host.c b/bsd/kern/linux64_host.c
 new file mode 100644
 index 0000000..cbccd56
