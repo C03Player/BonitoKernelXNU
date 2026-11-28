@@ -233,6 +233,10 @@ module_param(vm16k, int, 0444);
 static int gpu_pool_mb;
 module_param(gpu_pool_mb, int, 0444);
 static u64_t gpu_pool_pa, gpu_pool_size;
+/* gpu_split=1: the pool is a block of its own, so that all of the CMA area can be XNU's RAM (a power of two is best: contiguous pages) */
+static int gpu_split;
+module_param(gpu_split, int, 0444);
+static struct fki_region gpu_region;
 
 
 /* Walk XNU's kernel tables (inside its contiguous DRAM) for va and log the descriptors. */
@@ -1344,12 +1348,21 @@ static int run_m2b(void)
 	u64_t image_size = img.vmhigh - img.vmlow;
 	if (img.vmlow < 0xffffffe000000000ULL) { logs("xnu: unexpected link address"); return -22; }
 	u64_t image_off = img.vmlow - XNU_WINDOW_BASE;
-	u64_t want = image_off + image_size + 0x60000 + BOOT_EXTRA + ((u64_t)ram_mb << 20) + ((u64_t)gpu_pool_mb << 20);
+	u64_t want = image_off + image_size + 0x60000 + BOOT_EXTRA + ((u64_t)ram_mb << 20) + (gpu_split ? 0 : (u64_t)gpu_pool_mb << 20);
 	int err = fki_contig_alloc(want, &img.region);
 	if (err) { logkv("xnu: contiguous allocation failed, err", (u64_t)err); return err; }
 	logkv("xnu: contiguous DRAM at phys", img.region.pa);
 	logkv("xnu: contiguous DRAM size", img.region.size);
 	if (img.region.pa & 0x1fffff) { logs("xnu: region not 2 MiB aligned"); return -22; }
+	if (gpu_split && gpu_pool_mb) {
+		err = fki_contig_alloc((u64_t)gpu_pool_mb << 20, &gpu_region);
+		if (!err && (!gpu_region.va || (gpu_region.pa & 0x1fffff))) { fki_contig_free(&gpu_region); err = -22; }
+		if (err) {	/* a failed load is never unloaded: give XNU's block back for the next try */
+			logkv("xnu: contiguous allocation failed (GPU pool), err", (u64_t)err);
+			fki_contig_free(&img.region);
+			return err;
+		}
+	}
 
 	err = fki_contig_alloc(4096, &l2page);
 	if (err) return err;
@@ -1388,15 +1401,18 @@ static int run_m2b(void)
 	macho_copy(&img, base + image_off);
 	img.slide = 0;
 	gpu_pool_size = (u64_t)gpu_pool_mb << 20;
-	gpu_pool_pa = img.region.pa + img.region.size - gpu_pool_size;
+	/* the end of XNU's block, or the start of the pool's own */
+	u64_t pool_in_ram = gpu_split ? 0 : gpu_pool_size;
+	gpu_pool_pa = gpu_split && gpu_pool_size ? gpu_region.pa : img.region.pa + img.region.size - gpu_pool_size;
+	void *pool_va = gpu_split ? gpu_region.va : img.region.va ? (char *)img.region.va + img.region.size - gpu_pool_size : 0;
 	if (gpu_pool_size) logkv("xnu: GPU pool at phys", gpu_pool_pa);
 	/*
 	 * The GPU reads the pool from RAM without snooping the CPUs' caches, and XNU maps it uncached. Linux's cacheable alias of this memory
 	 * may still hold dirty lines from its own use of it: written back later, they would overwrite what XNU put there. Clean and invalidate
 	 * the whole pool once through that alias, before XNU runs.
 	 */
-	if (gpu_pool_size && img.region.va) {
-		char *p = (char *)img.region.va + img.region.size - gpu_pool_size, *end = p + gpu_pool_size;
+	if (gpu_pool_size && pool_va) {
+		char *p = pool_va, *end = p + gpu_pool_size;
 		for (; p < end; p += 64)
 			__asm__ volatile("dc civac, %0" : : "r"(p) : "memory");
 		__asm__ volatile("dsb sy" : : : "memory");
@@ -1404,7 +1420,7 @@ static int run_m2b(void)
 	} else if (gpu_pool_size) {
 		logs("xnu: GPU pool has no Linux mapping: not cleaned from the CPU caches");
 	}
-	struct boot_args_v2 *ba = build_boot(base, img.region.pa, img.region.size - gpu_pool_size, image_off, image_size);
+	struct boot_args_v2 *ba = build_boot(base, img.region.pa, img.region.size - pool_in_ram, image_off, image_size);
 	if (!ba) return -22;
 	return enter_arm_init(ba);
 }
@@ -1520,6 +1536,7 @@ static void __exit xnu_exit(void)
 	}
 	if (mode == 3) {
 		if (img.region.va) fki_contig_free(&img.region);
+		if (gpu_region.va) fki_contig_free(&gpu_region);
 		if (l2page.va) fki_contig_free(&l2page);
 	} else if (img.region.va) fki_region_free(&img.region);
 	if (blob) fki_blob_put(blob);

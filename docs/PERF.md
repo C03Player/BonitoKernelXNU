@@ -170,3 +170,10 @@ Stopping the services that restart in a loop cut program starts (719 to 545 in a
 messages (85 to 25) but did not make scrolling faster, so it is not done.
 
 4 CPUs stay the default. The livelock messages did not stop with 3 CPUs (76 in about 300 s), unlike the direct port's boot stalls.
+
+## Hosted: all the hardware to iOS (2026-11-28, on the user's request)
+
+`xnu-run` now starts XNU on all 8 CPUs with 1856 MB of RAM and a 512 MB GPU pool in a block of its own (`xnu.ko gpu_split=1`), so XNU's RAM
+fills the 1920 MB CMA area; smaller setups are tried if the blocks cannot be allocated. Checked: it started on a RAM copy and on the saved
+system, home screen drawn, Linux had about 0.8 GB available. Speed was **not measured** (the user stopped the benchmark). Earlier single
+runs had 6 CPUs slower than 4 (14.3 against about 15.3 fps), so 4 may still be faster: `XNU_CPUS=4`, or the default in `host/initramfs/xnu-run`.
