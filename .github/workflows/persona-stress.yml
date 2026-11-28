@@ -1,0 +1,25 @@
+name: persona-stress
+
+# Test program for starting root tools from a user process (bonito/userland/persona-stress). Output: artifact "persona-stress".
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cd bonito/userland/persona-stress
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -o persona-stress main.c
+          codesign -f -s - --entitlements ent.plist persona-stress
+      - uses: actions/upload-artifact@v4
+        with:
+          name: persona-stress
+          path: bonito/userland/persona-stress/persona-stress
+          retention-days: 14
