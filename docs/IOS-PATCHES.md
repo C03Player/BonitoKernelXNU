@@ -82,3 +82,6 @@ Zebra starts `/var/jb/usr/bin/id -u` as root with `posix_spawnattr_set_persona_n
 `0`. The kernel returned `ESRCH` for a persona that does not exist, and nothing here creates persona 99 (inferred from the source and the
 missing `exec id`). The hosted kernel now applies the override uid/gid alone in that case; the `com.apple.private.persona-mgmt`
 entitlement is still required.
+
+Checked on a throwaway copy (kernel CI run 46178857066): the log shows `SWEET persona 99 missing: pid N runs as uid 0`, then `exec id`,
+and Zebra's home screen no longer shows Demo Mode. Installing a package was not tried (that copy has no internet).
