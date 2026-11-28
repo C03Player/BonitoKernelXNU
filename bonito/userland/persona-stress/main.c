@@ -31,19 +31,23 @@ int main(int argc, char **argv) {
 	posix_spawnattr_set_persona_uid_np(&a, 0);
 	posix_spawnattr_set_persona_gid_np(&a, 0);
 	mark(argv[0], "stress-started");
+	int failed = 0;
 	for (int i = 0; i < n; i++) {
 		char *child[] = { argv[0], "child", NULL };
 		pid_t pid; int status;
+		if (i && i % 100 == 0) {
+			char name[32];
+			snprintf(name, sizeof name, "stress-at%d", i);
+			mark(argv[0], name);
+		}
 		int e = posix_spawn(&pid, argv[0], NULL, &a, child, environ);
 		if (e) {
-			if (i == 0) mark(argv[0], e == EPERM ? "stress-eperm" : e == ESRCH ? "stress-esrch" : "stress-eother");
+			if (!failed++) mark(argv[0], e == EPERM ? "stress-eperm" : e == EAGAIN ? "stress-eagain" : e == ENOMEM ? "stress-enomem" : "stress-eother");
 			continue;
 		}
 		if (waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status)) good++;
+		else if (!failed++) mark(argv[0], WIFSIGNALED(status) ? "stress-signal" : "stress-wait");
 	}
-	// the verdict, readable in the kernel log: a last child that logs only if every one ran as root
-	if (good == n) {
-		mark(argv[0], "stress-passed");
-	}
+	mark(argv[0], good == n ? "stress-passed" : "stress-failed");
 	return good != n;
 }
