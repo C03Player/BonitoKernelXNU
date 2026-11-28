@@ -29,3 +29,7 @@ If `xnu.ko` then fails with "Cannot allocate memory", drop caches and compact me
 2026-11-28: installed into the saved changes on the user's request (after the warning that store packages run as root): backup of the
 saved changes, a rehearsal of `install.sh` on a RAM snapshot over `iossaved`, then `install.sh /dev/mapper/iossaved`, checked by a
 read-only mount. Installing a package through either store is still untried.
+
+2026-11-28, with the persona fix: the user installed an app through a store on the saved system and it works (their report). Open: the
+Havoc and Chariz sign-in pages do not load ("Safari couldn't open the page because the server stopped responding"), although apple.com
+loads in Safari; sign-in is only needed for paid packages.
