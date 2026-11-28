@@ -1672,7 +1672,7 @@ index bb2a2bf..a225d63 100644
  	bsd_utaskbootstrap();
  
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index f4feeeb..fbf156c 100644
+index f4feeeb..25b7362 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -3137,6 +3137,16 @@ spawn_validate_persona(struct _posix_spawn_persona_info *px_persona)
@@ -1702,16 +1702,24 @@ index f4feeeb..fbf156c 100644
  		return ESRCH;
  	}
  
-@@ -3189,6 +3202,19 @@ spawn_persona_adopt(proc_t p, struct _posix_spawn_persona_info *px_persona)
+@@ -3189,6 +3202,27 @@ spawn_persona_adopt(proc_t p, struct _posix_spawn_persona_info *px_persona)
  		    px_persona->pspi_gmuid);
  	}
  
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +	if (!persona) {
++		uid_t old_ruid = kauth_cred_getruid(proc_ucred(p));
++		uid_t new_ruid = kauth_cred_getruid(cred);
++
 +		proc_update_label(p, false, ^kauth_cred_t (__unused kauth_cred_t old) {
 +			kauth_cred_ref(cred);
 +			return cred;
 +		});
++		/* exit takes the process off its real uid's count */
++		if (new_ruid != old_ruid) {
++			(void)chgproccnt(new_ruid, 1);
++			(void)chgproccnt(old_ruid, -1);
++		}
 +		set_security_token(p);
 +		printf("SWEET persona %u missing: pid %d runs as uid %u\n",
 +		    px_persona->pspi_id, proc_pid(p), kauth_cred_getuid(cred));

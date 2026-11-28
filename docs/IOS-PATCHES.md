@@ -85,3 +85,6 @@ entitlement is still required.
 
 Checked on a throwaway copy (kernel CI run 46178857066): the log shows `SWEET persona 99 missing: pid N runs as uid 0`, then `exec id`,
 and Zebra's home screen no longer shows Demo Mode. Installing a package was not tried (that copy has no internet).
+
+The first version changed the child's uid without moving it between the per-uid process counts, which `exit` decrements: after some root
+commands the saved system panicked with `chgproccnt: lost user` (kern_proc.c). The counts are now moved as `setresuid` does.
