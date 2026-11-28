@@ -1,6 +1,6 @@
 // memtest [PROCS MB ROUNDS]: ON THE TEST COPY, as root: PROCS children each fill MB of memory with a pattern that depends on address,
-// child and round, and read it back, ROUNDS times. The kernel log shows how far it got (every exec is logged): mem-started, mem-r<N>
-// (child 0, per round), mem-corrupt (a word read back wrong), mem-killed (a child died), mem-passed / mem-failed at the end.
+// child and round, and read it back, ROUNDS times. The kernel log shows how far it got (every exec is logged): mem-started, mem-c<ID>r<N>
+// (each child, per round), mem-corrupt (a word read back wrong), mem-killed (a child died), mem-passed / mem-failed at the end.
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,7 +43,9 @@ int main(int argc, char **argv) {
 			sleep(2);
 			for (size_t i = 0; i < n; i++)
 				if (p[i] != pattern(i, seed)) { mark("mem-corrupt"); return 2; }
-			if (id == 0) { char name[32]; snprintf(name, sizeof name, "mem-r%d", r + 1); mark(name); }
+			char name[32];
+			snprintf(name, sizeof name, "mem-c%dr%d", id, r + 1);
+			mark(name);
 		}
 		return 0;
 	}
