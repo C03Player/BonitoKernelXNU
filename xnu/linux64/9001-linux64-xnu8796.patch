@@ -4804,7 +4804,7 @@ index 6fe6afb..9ba9ab4 100644
  /*
   * Access protection bit values (TTEs and PTEs), stage 1
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index 55e609a..6954786 100644
+index 55e609a..effb256 100644
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
 @@ -72,6 +72,8 @@
@@ -4816,15 +4816,31 @@ index 55e609a..6954786 100644
  #include <prng/entropy.h>
  
  
-@@ -1370,6 +1372,70 @@ static struct {
+@@ -1370,7 +1372,87 @@ static struct {
  	uint32_t n;
  } sweet_ll[SWEET_LL_SLOTS];
  
++/* LINUX64: the L3 descriptor software reads for a user address of the running pmap (4 KB granule, 39-bit); ~0 where the walk ends early */
++static uint64_t
++sweet_ll_pte(pmap_t pmap, uint64_t va)
++{
++	uint64_t table = pmap->ttep, e = 0;
++
++	for (int l = 0; l < 3; l++) {
++		e = ((volatile uint64_t *)phystokv(table))[(va >> (30 - 9 * l)) & 0x1ff];
++		if (l < 2 && (e & 3) != 3) {
++			return ~0ULL;
++		}
++		table = e & 0x0000fffffffff000ULL;
++	}
++	return e;
++}
++
 +/*
 + * LINUX64: what the stuck CPU itself sees, for the first livelocks of a run: the faulting instruction, the table registers against the
 + * thread's pmap, and the hardware's own answer for the address (AT S1E0R/W: PAR_EL1), before and after a local TLB flush.
 + */
-+static void
+ static void
 +sweet_livelock_report(thread_t th, uint64_t pc, uint64_t far, uint32_t esr)
 +{
 +	static uint32_t reports;
@@ -4884,21 +4900,63 @@ index 55e609a..6954786 100644
 +	}
 +}
 +
- static void
++static boolean_t
  sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
  {
-@@ -1388,6 +1454,10 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
- 		return;
+ 	thread_t th = current_thread();
+@@ -1382,10 +1464,14 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
+ 		sweet_ll[slot].pc = pc;
+ 		sweet_ll[slot].far = (uint64_t)far;
+ 		sweet_ll[slot].n = 1;
+-		return;
++		return FALSE;
  	}
- 
-+	if (sweet_ll[slot].n == SWEET_LL_REPEATS) {
-+		sweet_livelock_report(th, pc, (uint64_t)far, (uint32_t)get_saved_state_esr(state));
+ 	if (++sweet_ll[slot].n % SWEET_LL_REPEATS != 0) {
+-		return;
++		return FALSE;
 +	}
 +
++	if (sweet_ll[slot].n == SWEET_LL_REPEATS) {
++		sweet_livelock_report(th, pc, (uint64_t)far, (uint32_t)get_saved_state_esr(state));
+ 	}
+ 
  	processor_t cur = current_processor(), target = PROCESSOR_NULL;
- 	for (unsigned i = 0; i < processor_count && target == PROCESSOR_NULL; i++) {
- 		processor_t p = cpu_to_processor((int)i);
-@@ -1911,7 +1981,7 @@ sleh_irq(arm_saved_state_t *state)
+@@ -1402,6 +1488,7 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
+ 		thread_block(THREAD_CONTINUE_NULL);
+ 		thread_bind(old);
+ 	}
++	return TRUE;
+ }
+ 
+ static void
+@@ -1438,8 +1525,9 @@ handle_user_abort(arm_saved_state_t *state, uint32_t esr, vm_offset_t fault_addr
+ 			vm_fault_addr = tbi_clear(fault_addr);
+ 		}
+ 
++		boolean_t stuck = FALSE;
+ 		if (is_translation_fault(fault_code)) {
+-			sweet_livelock_check(state, vm_fault_addr);
++			stuck = sweet_livelock_check(state, vm_fault_addr);
+ 		}
+ 
+ 		/* check to see if it is just a pmap ref/modify fault */
+@@ -1457,6 +1545,15 @@ handle_user_abort(arm_saved_state_t *state, uint32_t esr, vm_offset_t fault_addr
+ 				    /* caller_pmap */ NULL, /* caller_pmap_addr */ 0);
+ 			}
+ 		}
++		if (stuck) {	/* LINUX64: what this try of a livelocked fault did */
++			static uint32_t after;
++			if (os_atomic_inc(&after, relaxed) <= 40) {
++				printf("SWEET LLAFTER: far %#llx type %#x vm_fault %d pte now %#llx found page %#x thread state %#x sched_flags %#x\n",
++				    (unsigned long long)vm_fault_addr, fault_type, result,
++				    (unsigned long long)sweet_ll_pte(map->pmap, vm_fault_addr),
++				    pmap_find_phys(map->pmap, vm_fault_addr), thread->state, thread->sched_flags);
++			}
++		}
+ 		if (thread->t_rr_state.trr_fault_state != TRR_FAULT_NONE) {
+ 			thread_reset_pcs_done_faulting(thread);
+ 		}
+@@ -1911,7 +2008,7 @@ sleh_irq(arm_saved_state_t *state)
  #endif
  
  
@@ -4907,7 +4965,7 @@ index 55e609a..6954786 100644
  	/*
  	 * sweet: TrustZone owns GIC Group 0, so the timer and IPIs that other
  	 * ARM64 targets take as FIQs arrive here as Group 1 IRQs.
-@@ -2186,3 +2256,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
+@@ -2186,3 +2283,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
  	panic_with_thread_kernel_state("Invalid kernel stack pointer (probable corruption).", &context->ss);
  }
  
