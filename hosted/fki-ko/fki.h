@@ -109,6 +109,7 @@ int fki_thread_should_stop(void);
 void fki_thread_wait(const volatile unsigned long *flag);
 void fki_thread_wake(void *thread);
 void fki_msleep(unsigned int ms);
+void fki_stall(unsigned int ms);	/* from the foreign context */
 /*
  * Foreign kernel faults: a kernel-mode data or instruction abort whose address or faulting pc is in [lo, hi) is offered
  * to handler (far, esr, the faulting registers) before Linux's own handling; handler returns 0 when the exception should

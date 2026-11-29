@@ -477,6 +477,10 @@ static int perf;
 module_param(perf, int, 0644);
 static volatile const unsigned long *xnu_el0_stat;	/* XNU's linux64_el0_stat[cpu][count, ticks][class] */
 static inline unsigned acct_bucket(unsigned long call) { return call >= 800 && call < 800 + ACCT_N - 1 ? call - 800 : ACCT_N - 1; }
+static int disk_delay_ms, disk_delay_every = 200;
+module_param(disk_delay_ms, int, 0644);
+module_param(disk_delay_every, int, 0644);
+
 static inline void acct_add(unsigned long call, u64_t ticks)
 {
 	unsigned b = acct_bucket(call), s = this_slot();	/* per CPU: no atomics (and none of the compiler's out-of-line ones) */
@@ -669,7 +673,20 @@ static long xnu_hook_body(unsigned long call, unsigned long a1, unsigned long a2
 		if (!q) return 0;
 		if (!hd_file) q->result = -6;
 		else if (q->write && !hostdisk_rw) q->result = -30;
-		else q->result = fki_file_rw(hd_file, (int)q->write, q->buf, (unsigned long)q->len, q->off);
+		else {
+			static unsigned long ios, slow;
+			u64_t t0 = fki_counter(), ms;
+			/* test: every disk_delay_every'th request takes disk_delay_ms longer, as a slow device's would */
+			if (disk_delay_ms > 0 && disk_delay_every > 0 && ++ios % (unsigned)disk_delay_every == 0)
+				fki_stall((unsigned)disk_delay_ms);
+			q->result = fki_file_rw(hd_file, (int)q->write, q->buf, (unsigned long)q->len, q->off);
+			/* XNU's CPU is away for all of this and takes no other CPU's interrupt: the long ones are logged */
+			ms = (fki_counter() - t0) * 1000 / fki_counter_frequency();
+			if (ms >= 200 && (++slow <= 20 || !(slow & (slow - 1)))) {
+				logkv(q->write ? "xnu: slow disk write, ms" : "xnu: slow disk read, ms", ms);
+				logkv("xnu:   bytes", (u64_t)q->len);
+			}
+		}
 		return 0;
 	}
 	if (call == LINUX64_CALL_CONSOLE_WRITE) {		/* XNU console bytes (/dev/console): line-buffered into the host log */

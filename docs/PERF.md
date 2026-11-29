@@ -226,3 +226,15 @@ itself logged it as burning CPU), about 6 minutes in it was 17% and the wallpape
 
 `kernel.next` (CI run 46226780114) afterwards also passed the launch stress test (600 persona spawns, no panic, throwaway copy) and
 booted the normal way with nothing saved into the default 2240 MB setup, home screen drawn. Not booted on saved changes.
+
+## Hosted: the "wait_while_equals32 ... timeout" panic (2026-11-29)
+
+Seen twice (2026-11-27, and the first boot of `kernel.next` on saved changes, about 110 s in): `wait_while_equals32 ... timeout:
+12582912; current value: 0x00010000` in `task_restartable_ranges_synchronize`: one CPU waits for another to take an interrupt, with a
+limit of 0.52 s. A hosted CPU takes none while it is in Linux, for as long as a disk request takes.
+
+Reproduced on a throwaway copy by making every 100th disk request 800 ms late (`xnu.ko disk_delay_ms=800 disk_delay_every=100`, a test
+switch, off by default): panic with the same message. With `ml-timeout-lock-panic=10000000000000` (10 s; **the boot-arg is in
+picoseconds**, a smaller number read as ticks makes the limit a fraction of a millisecond) the same run came up to the home screen,
+25 delayed requests, no panic in 3 minutes. xnu-run passes it; no new kernel is needed. xnu.ko now logs disk requests of 200 ms and
+more. Inferred, not measured: that a slow request caused the two real panics (nothing logged request times then).

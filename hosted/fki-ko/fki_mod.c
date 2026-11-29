@@ -790,6 +790,22 @@ static void fki_yield_body(void *p)
 	local_irq_disable();
 }
 
+/* sleep in Linux from the foreign kernel's context (tests: a slow device), as fki_idle_body sleeps */
+static void fki_stall_body(void *p)
+{
+	local_irq_enable();
+	preempt_enable();
+	schedule_timeout_uninterruptible(msecs_to_jiffies(*(unsigned int *)p));
+	preempt_disable();
+	local_irq_disable();
+}
+
+void fki_stall(unsigned int ms)
+{
+	fki_linux_runs(fki_stall_body, &ms);
+}
+EXPORT_SYMBOL(fki_stall);
+
 void fki_idle_until(fki_u64 counter_deadline, fki_u64 max_ns, const volatile unsigned int *wake)
 {
 	u64 now = __arch_counter_get_cntvct(), freq = arch_timer_get_cntfrq(), ns;
