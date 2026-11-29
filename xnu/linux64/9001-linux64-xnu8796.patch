@@ -2916,7 +2916,7 @@ index 2545cf9..9a9f5de 100644
  	uint64_t mpidr = topology->cpus[logical].phys_id;
  	unsigned int aff0 = mpidr & 0xff;
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 58b5644..78f6385 100644
+index 58b5644..88bf9bb 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -34,6 +34,7 @@
@@ -3133,7 +3133,31 @@ index 58b5644..78f6385 100644
  void
  AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
  {
-@@ -516,6 +677,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -503,6 +664,23 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		client->notify(SWEET_FB_NOTIFY_VSYNC, values, 6);
+ 	}
+ 	if (fb->fPowerOff) {
++#if defined(SWEET_HOSTED)
++		/*
++		 * LINUX64: no fade over the pixels. Halving them in the framebuffer the panel scans out took long enough per step to show as a
++		 * slow wipe down the screen. The host dims the panel's brightness instead (host/initramfs/xnu-bright, on "display off");
++		 * the framebuffer is cleared once, 18 vsyncs (300 ms) later, when the panel is dark.
++		 */
++		uint32_t wait = fb->fFadeStep;
++		if (wait <= 18) {
++			fb->fFadeStep = wait + 1;
++		}
++		IOLockUnlock(fb->fLock);
++		if (wait == 18) {
++			bzero((void *)fb->fPixels, (size_t)fb->fRowBytes * fb->fHeight);
++			sweet_fb_hosted_done(fb->fPixels, fb->fWidth, fb->fHeight, fb->fRowBytes, false, count);
++		}
++		return;
++#endif
+ 		/* Fade out: halve every channel each vsync, then black, then idle. */
+ 		uint32_t step = fb->fFadeStep;
+ 		if (step <= 6) {
+@@ -516,6 +694,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
  					row[x] = step < 6 ? (row[x] >> 1) & 0x7f7f7f7f : 0;
  				}
  			}
@@ -3143,7 +3167,7 @@ index 58b5644..78f6385 100644
  		}
  		return;
  	}
-@@ -587,6 +751,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -587,6 +768,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
  		sweet_fb_wait_frame_window();
  		uint64_t t0 = mach_absolute_time();
  		fb->present(rec);
