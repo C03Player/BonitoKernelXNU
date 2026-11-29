@@ -1,9 +1,9 @@
 diff --git a/EXTERNAL_HEADERS/linux64/linux64.h b/EXTERNAL_HEADERS/linux64/linux64.h
 new file mode 100644
-index 0000000..aeb3087
+index 0000000..b682436
 --- /dev/null
 +++ b/EXTERNAL_HEADERS/linux64/linux64.h
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,131 @@
 +// SPDX-License-Identifier: APSL-2.0
 +/*
 + * Copyright (c) 2026 xnulinux contributors. All rights reserved.
@@ -128,6 +128,7 @@ index 0000000..aeb3087
 +void linux64_spin_relax(void);
 +/* osfmk/kern/sched_prim.c: every thread's state and saved frames to the host log (on the host's request) */
 +void linux64_dump_threads(void);
++void linux64_dump_times(void);
 +
 +#ifdef __cplusplus
 +}
@@ -4072,7 +4073,7 @@ index 477f1c3..ba91590 100644
  
  .macro BRANCH_EXTERN
 diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
-index b082a10..e3888db 100644
+index b082a10..68e7ea7 100644
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
 @@ -32,6 +32,7 @@
@@ -4103,7 +4104,7 @@ index b082a10..e3888db 100644
  	if (unmask) {
  		/* Latch SW IRQ+FIQ counter prior to unmasking
  		 * interrupts.
-@@ -477,6 +484,37 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
+@@ -477,6 +484,45 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
  	return ipending || (nirqc != irqc);
  }
  
@@ -4126,8 +4127,16 @@ index b082a10..e3888db 100644
 +		/* relative: XNU's timebase (mach_absolute_time) is offset from the host's counter */
 +		absolutetime_to_nanoseconds(deadline - now, &ns);
 +	}
-+	if (linux64_dbg[LINUX64_CTR_DUMP_REQ] && os_atomic_xchg(&linux64_dbg[LINUX64_CTR_DUMP_REQ], 0, relaxed)) {
-+		linux64_dump_threads();	/* the host asked: who is blocked, and where */
++	if (linux64_dbg[LINUX64_CTR_DUMP_REQ]) {
++		switch (os_atomic_xchg(&linux64_dbg[LINUX64_CTR_DUMP_REQ], 0, relaxed)) {
++		case 0:
++			break;
++		case 2:
++			linux64_dump_times();	/* the host asked: each process's CPU time */
++			break;
++		default:
++			linux64_dump_threads();	/* the host asked: who is blocked, and where */
++		}
 +	}
 +	linux64_count(LINUX64_CTR_HOST_IDLE);
 +	linux64_call2(LINUX64_CALL_IDLE, ns, (unsigned long)&linux64_ipi_pending[linux64_cpu_slot()]);
@@ -4141,7 +4150,7 @@ index b082a10..e3888db 100644
  /*
   *	Routine:	cpu_idle
   *	Function:
-@@ -488,6 +526,9 @@ cpu_idle(void)
+@@ -488,6 +534,9 @@ cpu_idle(void)
  	uint64_t        new_idle_timeout_ticks = 0x0ULL, lastPop;
  	bool idle_disallowed = false;
  
@@ -4151,7 +4160,7 @@ index b082a10..e3888db 100644
  	if (__improbable((!idle_enable))) {
  		idle_disallowed = true;
  	} else if (__improbable(cpu_data_ptr->cpu_signal & SIGPdisabled)) {
-@@ -956,7 +997,12 @@ cpu_start(int cpu)
+@@ -956,7 +1005,12 @@ cpu_start(int cpu)
  			break;
  		}
  #endif
@@ -4777,7 +4786,7 @@ index 6fe6afb..9ba9ab4 100644
  /*
   * Access protection bit values (TTEs and PTEs), stage 1
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index 55e609a..8e79c32 100644
+index 55e609a..e14fb64 100644
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
 @@ -72,6 +72,8 @@
@@ -4789,7 +4798,56 @@ index 55e609a..8e79c32 100644
  #include <prng/entropy.h>
  
  
-@@ -1911,7 +1913,7 @@ sleh_irq(arm_saved_state_t *state)
+@@ -1370,6 +1372,37 @@ static struct {
+ 	uint32_t n;
+ } sweet_ll[SWEET_LL_SLOTS];
+ 
++/*
++ * LINUX64: what the stuck CPU itself sees, for the first livelocks of a run: the faulting instruction, the table registers against the
++ * thread's pmap, and the hardware's own answer for the address (AT S1E0R/W: PAR_EL1), before and after a local TLB flush.
++ */
++static void
++sweet_livelock_report(thread_t th, uint64_t pc, uint64_t far, uint32_t esr)
++{
++	static uint32_t reports;
++	uint32_t insn = 0;
++	uint64_t par_r, par_w, par_after, ttbr0, tcr;
++	boolean_t intr;
++
++	if (os_atomic_inc(&reports, relaxed) > 40) {
++		return;
++	}
++	if (copyin((user_addr_t)pc, &insn, sizeof(insn)) != 0) {
++		insn = 0;
++	}
++	intr = ml_set_interrupts_enabled(FALSE);
++	ttbr0 = __builtin_arm_rsr64("TTBR0_EL1");
++	tcr = __builtin_arm_rsr64("TCR_EL1");
++	__asm__ volatile ("at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(par_r) : "r"(far));
++	__asm__ volatile ("at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par_w) : "r"(far));
++	__asm__ volatile ("dsb nshst\n tlbi vmalle1\n dsb nsh\n isb\n at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par_after) : "r"(far));
++	(void)ml_set_interrupts_enabled(intr);
++	printf("SWEET LLINFO: pc %#llx insn %#x far %#llx esr %#x ttbr0 %#llx map ttep %#llx asid %u tcr %#llx par r %#llx w %#llx after-flush %#llx\n",
++	    (unsigned long long)pc, insn, (unsigned long long)far, esr, (unsigned long long)ttbr0,
++	    (unsigned long long)th->map->pmap->ttep, (unsigned)th->map->pmap->hw_asid, (unsigned long long)tcr,
++	    (unsigned long long)par_r, (unsigned long long)par_w, (unsigned long long)par_after);
++}
++
+ static void
+ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
+ {
+@@ -1388,6 +1421,10 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
+ 		return;
+ 	}
+ 
++	if (sweet_ll[slot].n == SWEET_LL_REPEATS) {
++		sweet_livelock_report(th, pc, (uint64_t)far, (uint32_t)get_saved_state_esr(state));
++	}
++
+ 	processor_t cur = current_processor(), target = PROCESSOR_NULL;
+ 	for (unsigned i = 0; i < processor_count && target == PROCESSOR_NULL; i++) {
+ 		processor_t p = cpu_to_processor((int)i);
+@@ -1911,7 +1948,7 @@ sleh_irq(arm_saved_state_t *state)
  #endif
  
  
@@ -4798,7 +4856,7 @@ index 55e609a..8e79c32 100644
  	/*
  	 * sweet: TrustZone owns GIC Group 0, so the timer and IPIs that other
  	 * ARM64 targets take as FIQs arrive here as Group 1 IRQs.
-@@ -2186,3 +2188,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
+@@ -2186,3 +2223,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
  	panic_with_thread_kernel_state("Invalid kernel stack pointer (probable corruption).", &context->ss);
  }
  
@@ -5431,7 +5489,7 @@ index dd6f204..1254da8 100644
  		struct console_printbuf_state info_data;
  
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
-index 8e29586..fede715 100644
+index 8e29586..2896392 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
 @@ -99,6 +99,7 @@
@@ -5458,10 +5516,56 @@ index 8e29586..fede715 100644
  		/*
  		 * Ensure that updates to my processor and pset state,
  		 * made by the IPI source processor before sending the IPI,
-@@ -8936,3 +8939,45 @@ sysctl_get_quantum_us(void)
+@@ -8936,3 +8939,91 @@ sysctl_get_quantum_us(void)
  }
  
  #endif /* DEVELOPMENT || DEBUG */
++
++/*
++ * LINUX64: the CPU time each process's live threads have used so far (mach time as nanoseconds), when the host asks (request 2).
++ * The host takes two of these and prints the difference. Idle threads are left out; time of threads that exited is not seen.
++ * Same conditions as linux64_dump_threads below.
++ */
++#define LINUX64_TIMES_PROCS 512
++void
++linux64_dump_times(void)
++{
++	static struct {
++		void *proc;
++		uint64_t time;
++	} p[LINUX64_TIMES_PROCS];
++	extern int proc_pid(struct proc *);
++	thread_t t;
++	unsigned used = 0, i;
++	int n = 0;
++	uint64_t ns;
++
++	queue_iterate(&threads, t, thread_t, threads) {
++		if (++n > 4000) {
++			break;
++		}
++		if (t->state & TH_IDLE) {
++			continue;
++		}
++		void *bp = get_bsdthreadtask_info(t);
++		for (i = 0; i < used && p[i].proc != bp; i++) {
++		}
++		if (i == used) {
++			if (used == LINUX64_TIMES_PROCS) {
++				continue;
++			}
++			p[used].proc = bp;
++			p[used++].time = 0;
++		}
++		p[i].time += recount_thread_time_mach(t);
++	}
++	for (i = 0; i < used; i++) {
++		absolutetime_to_nanoseconds(p[i].time, &ns);
++		int pid = p[i].proc ? proc_pid((struct proc *)p[i].proc) : 0;
++		kprintf("linux64 cputime %d %llu %s\n", pid, ns, pid ? proc_name_address((struct proc *)p[i].proc) : "kernel_task");
++	}
++	kprintf("linux64 cputime end %d\n", n);
++}
 +
 +/*
 + * LINUX64 (xnulinux) diagnostics: print every thread's state, wait event, continuation and a few saved frames, when the
