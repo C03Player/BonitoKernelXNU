@@ -1673,9 +1673,18 @@ index bb2a2bf..a225d63 100644
  	bsd_utaskbootstrap();
  
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index f4feeeb..25b7362 100644
+index f4feeeb..35c8f52 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
+@@ -192,7 +192,7 @@ static TUNABLE(bool, bootarg_execfailurereports, "execfailurecrashes", false);
+ static TUNABLE(bool, bootarg_arm64e_preview_abi, "-arm64e_preview_abi", false);
+ #endif /* __has_feature(ptrauth_calls) */
+ 
+-#if DEBUG || DEVELOPMENT
++#if DEBUG || DEVELOPMENT || defined(ARM64_BOARD_CONFIG_SWEET) /* LINUX64: iOS binaries on this kernel, in RELEASE too */
+ static TUNABLE(bool, unentitled_ios_sim_launch, "unentitled_ios_sim_launch", false);
+ #endif /* DEBUG || DEVELOPMENT */
+ #endif /* XNU_TARGET_OS_OSX */
 @@ -3137,6 +3137,16 @@ spawn_validate_persona(struct _posix_spawn_persona_info *px_persona)
  
  	persona = persona_lookup(px_persona->pspi_id);
@@ -1731,6 +1740,15 @@ index f4feeeb..25b7362 100644
  	ret = persona_proc_adopt(p, persona, cred);
  
  	kauth_cred_unref(&cred);
+@@ -7544,7 +7578,7 @@ process_signature(proc_t p, struct image_params *imgp)
+ 		struct _posix_spawnattr *psa = (struct _posix_spawnattr *) imgp->ip_px_sa;
+ 		if (psa == NULL || psa->psa_platform == 0) {
+ 			boolean_t no_sandbox_entitled = FALSE;
+-#if DEBUG || DEVELOPMENT
++#if DEBUG || DEVELOPMENT || defined(ARM64_BOARD_CONFIG_SWEET)
+ 			/*
+ 			 * Allow iOS binaries to spawn on internal systems
+ 			 * if no-sandbox entitlement is present of unentitled_ios_sim_launch
 diff --git a/bsd/kern/linux64_host.c b/bsd/kern/linux64_host.c
 new file mode 100644
 index 0000000..cbccd56
