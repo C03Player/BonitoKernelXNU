@@ -1,6 +1,6 @@
 diff --git a/EXTERNAL_HEADERS/linux64/linux64.h b/EXTERNAL_HEADERS/linux64/linux64.h
 new file mode 100644
-index 0000000..73bfdaa
+index 0000000..2e5dfd7
 --- /dev/null
 +++ b/EXTERNAL_HEADERS/linux64/linux64.h
 @@ -0,0 +1,132 @@
@@ -129,7 +129,7 @@ index 0000000..73bfdaa
 +/* osfmk/kern/sched_prim.c: every thread's state and saved frames to the host log (on the host's request) */
 +void linux64_dump_threads(void);
 +void linux64_dump_times(void);
-+void linux64_latency(unsigned int kind, uint64_t abstime);
++void linux64_latency(unsigned int kind, unsigned long abstime);
 +
 +#ifdef __cplusplus
 +}
@@ -5481,7 +5481,7 @@ index dd6f204..1254da8 100644
  		struct console_printbuf_state info_data;
  
 diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
-index 8e29586..d26643e 100644
+index 8e29586..0d3b202 100644
 --- a/osfmk/kern/sched_prim.c
 +++ b/osfmk/kern/sched_prim.c
 @@ -99,6 +99,7 @@
@@ -5513,7 +5513,7 @@ index 8e29586..d26643e 100644
 +static uint64_t linux64_lat[3][LINUX64_LAT_BUCKETS], linux64_lat_sum[3];
 +
 +void
-+linux64_latency(unsigned int kind, uint64_t abstime)
++linux64_latency(unsigned int kind, unsigned long abstime)
 +{
 +	uint64_t ns, us;
 +	unsigned int b = 0;
