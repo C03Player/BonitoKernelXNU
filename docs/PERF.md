@@ -223,3 +223,6 @@ run, 20 minutes with the memory test, logged none (5 to some hundred before). Th
 **iOS processes** (`profile.py`, kernel with `dump_threads=2`): in the first minutes after boot `coreduetd` took 70% of a core (XNU
 itself logged it as burning CPU), about 6 minutes in it was 17% and the wallpaper plug-ins and PosterBoard were the largest; after about
 20 minutes all processes together took 7% of a core. The Linux threads then still took 53% of a core: the cost of hosting while idle.
+
+`kernel.next` (CI run 46226780114) afterwards also passed the launch stress test (600 persona spawns, no panic, throwaway copy) and
+booted the normal way with nothing saved into the default 2240 MB setup, home screen drawn. Not booted on saved changes.
