@@ -251,5 +251,8 @@ One test boot each, scripted swipes, throwaway copy.
 - SweetMetal2's in-process profiler (backboardd): of the running-state samples with a translation frame, about four in five were at
   system call returns of the pthread synchronisation calls, 9% in SweetMetal2's code, 1% in Turnip's. It counts threads that are ready
   but not yet on a CPU, so this is hand-off and queueing, not proof of kernel cost.
-Open: one frame's critical path across backboardd's threads, and the render threads running on the two fast cores (iOS is not told that
-the phone has slow and fast ones).
+**Fixed: the plugin's two bound threads ran on slow cores.** SweetMetal2 binds its translation worker to XNU CPU 6 and the render
+server's busiest caller to CPU 7 (`kern.sweet_bind_cpu`; the fast cores in the direct port). The hosted default `cpu_list=6,7,5,...,0`
+put XNU's CPUs 6 and 7 on Linux CPUs 1 and 0, two Cortex-A55s. With XNU's CPU n on Linux CPU n (now the default for 8 CPUs), Settings
+scrolling gave 20.0 and 20.1 fps (two boots; eight 5 s windows each) against 15.0 (one boot, same kernel and test); `backboardd` used
+about the same share of a core, so about a quarter less CPU time a frame.

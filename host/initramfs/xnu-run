@@ -4,8 +4,12 @@
 # (above 1 GB XNU uses 16 KB pages), the root disk below.
 # XNU boot-args with spaces need literal quotes for the kernel's parameter parser: bootargs="\"a=1 b=2\"".
 [ -f /lib/firmware/xnu/kernel.macho ] || { echo "no hosted kernel in this image"; exit 1; }
-# XNU's CPUs on the fast cores first (Kryo 360: Linux CPUs 6-7 are the Cortex-A75s, 0-5 the A55s); the host's helpers get the next ones
-grep -q '^fki ' /proc/modules || insmod /hosted/fki.ko cpu_list=${XNU_CPU_LIST:-6,7,5,4,3,2,1,0} || exit 1
+# Which Linux CPU each XNU CPU runs on (Kryo 360: Linux CPUs 6-7 are the Cortex-A75s, 0-5 the A55s). With all 8: the same numbers, since
+# the graphics plugin binds its two busiest threads to XNU's CPUs 6 and 7 as the fast ones (kern.sweet_bind_cpu); the order used until
+# 2026-11-29, fast cores first, put those threads on two slow cores (Settings scroll 15 fps, against 20 in this order). With fewer
+# CPUs: the fast ones first.
+if [ "${XNU_CPUS:-8}" = 8 ]; then L=0,1,2,3,4,5,6,7; else L=6,7,5,4,3,2,1,0; fi
+grep -q '^fki ' /proc/modules || insmod /hosted/fki.ko cpu_list=${XNU_CPU_LIST:-$L} || exit 1
 # the GPU bridge (docs/GPU-BRIDGE.md): adrenod serves the hosted system's GPU requests on Linux's render node. XNU_GPU=0 leaves it out.
 G=
 if [ "${XNU_GPU:-1}" = 1 ] && [ -c /dev/dri/renderD128 ]; then
