@@ -238,3 +238,18 @@ switch, off by default): panic with the same message. With `ml-timeout-lock-pani
 picoseconds**, a smaller number read as ticks makes the limit a fraction of a millisecond) the same run came up to the home screen,
 25 delayed requests, no panic in 3 minutes. xnu-run passes it; no new kernel is needed. xnu.ko now logs disk requests of 200 ms and
 more. Inferred, not measured: that a slow request caused the two real panics (nothing logged request times then).
+
+## Hosted: what limits Settings scrolling (2026-11-29, blur patched out, about 15 fps)
+
+One test boot each, scripted swipes, throwaway copy.
+- `backboardd`: 174% of a core (about 110 ms of CPU time a frame). Settings 34%, `coreduetd` 84% (first minutes after boot).
+- GPU busy 55% of the time at its 430 MHz limit (adrenod's `drm-engine-gpu` over 20 s): about 37 ms a frame, not saturated.
+- Wake-ups (`kernel.lat`, `profile.py`): a thread woken onto an idle CPU waits 28 us on average, an IPI is taken after 79 us (84% under
+  30 us): the hosted wake-up path is not the limit. Threads queued for a busy CPU wait 448 us on average, 29.6 s of thread time in 40 s.
+- Linux's deep idle state off (1.6-2.4 ms exit latency): 17.3 against 16.6 fps, within the spread. `performance` governor: 14.9 against
+  13.8.
+- SweetMetal2's in-process profiler (backboardd): of the running-state samples with a translation frame, about four in five were at
+  system call returns of the pthread synchronisation calls, 9% in SweetMetal2's code, 1% in Turnip's. It counts threads that are ready
+  but not yet on a CPU, so this is hand-off and queueing, not proof of kernel cost.
+Open: one frame's critical path across backboardd's threads, and the render threads running on the two fast cores (iOS is not told that
+the phone has slow and fast ones).

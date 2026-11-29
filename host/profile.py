@@ -53,6 +53,17 @@ def ios_times():
     return {int(m[1]): (m[3].strip(), int(m[2])) for m in re.finditer(r'linux64 cputime (\d+) (\d+) ([^\n]*)', log)}
 
 
+LAT = ('thread waits for an idle CPU', 'thread waits for a busy CPU', 'IPI sent until taken')
+LAT_EDGES = ('<10us', '<30us', '<100us', '<300us', '<1ms', '<3ms', '<10ms', 'longer')
+
+
+def latencies():
+    """{kind: (bucket counts..., sum in us)} since boot, or {} for a kernel without them (printed with the CPU times)"""
+    log = sh('dmesg | grep "linux64 latency"')
+    return {int(m[1]): [int(x) for x in (m[2] + ' ' + m[3]).split()]
+            for m in re.finditer(r'linux64 latency (\d) ((?:\d+ ){8})sum_us (\d+)', log)}
+
+
 def threads(lines):
     r = {}
     for l in lines[1:]:
@@ -79,12 +90,14 @@ def main():
     secs = float(sys.argv[1]) if len(sys.argv) > 1 else 30
     sh('echo 1 > /sys/module/xnu/parameters/perf; dmesg -c > /dev/null 2>&1; true')
     ia, ta0 = ios_times(), time.time()
+    la = latencies()
     sh('dmesg -c > /dev/null; true')
     a = snap()
     time.sleep(secs)
     b = snap()
     log = sh('dmesg | grep -E "xnu: perf|SWEET LIVELOCK"; echo 0 > /sys/module/xnu/parameters/perf')
     ib, tb0 = ios_times(), time.time()
+    lb = latencies()
     dt = float(b['T'][0].split()[0]) - float(a['T'][0].split()[0])
 
     print(f'== Linux threads, share of one CPU over {dt:.1f} s')
@@ -133,6 +146,13 @@ def main():
         print(f'{sum(u[0] for u in used if u[0] > 0):6.1f}%  all processes')
     else:
         print('== iOS processes: this kernel does not report them')
+    if la and lb:
+        print('== waits in iOS over the interval')
+        for k, v in sorted(lb.items()):
+            d = [x - y for x, y in zip(v, la.get(k, [0] * 9))]
+            n = sum(d[:8]) or 1
+            print(f'{LAT[k]}: {n} times, mean {d[8] / n:.0f} us, together {d[8] / 1e6:.1f} s;  ' +
+                  ', '.join(f'{e} {c * 100 // n}%' for e, c in zip(LAT_EDGES, d[:8]) if c * 100 // n))
     print('== CPU clocks (share of the interval at each speed)')
     fa, fb = freq(a['F']), freq(b['F'])
     for p, (cpus, top, st) in fb.items():
