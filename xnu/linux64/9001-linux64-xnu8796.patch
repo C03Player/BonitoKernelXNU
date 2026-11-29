@@ -4804,7 +4804,7 @@ index 6fe6afb..9ba9ab4 100644
  /*
   * Access protection bit values (TTEs and PTEs), stage 1
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index 55e609a..e14fb64 100644
+index 55e609a..6954786 100644
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
 @@ -72,6 +72,8 @@
@@ -4816,7 +4816,7 @@ index 55e609a..e14fb64 100644
  #include <prng/entropy.h>
  
  
-@@ -1370,6 +1372,37 @@ static struct {
+@@ -1370,6 +1372,70 @@ static struct {
  	uint32_t n;
  } sweet_ll[SWEET_LL_SLOTS];
  
@@ -4849,12 +4849,45 @@ index 55e609a..e14fb64 100644
 +	    (unsigned long long)pc, insn, (unsigned long long)far, esr, (unsigned long long)ttbr0,
 +	    (unsigned long long)th->map->pmap->ttep, (unsigned)th->map->pmap->hw_asid, (unsigned long long)tcr,
 +	    (unsigned long long)par_r, (unsigned long long)par_w, (unsigned long long)par_after);
++
++	/*
++	 * The tables as software reads them (4 KB granule, 39-bit user addresses: three levels from L1), then the walker's answer again after
++	 * each entry on the path is cleaned and invalidated to memory: a valid path that the walker accepts only after that was not coherent.
++	 */
++	if (((tcr >> 14) & 3) == 0 && (tcr & 0x3f) == 25) {
++		uint64_t table = ttbr0 & 0x0000fffffffff000ULL, e[3] = { 0, 0, 0 }, par_civac;
++		volatile uint64_t *slot[3] = { NULL, NULL, NULL };
++		int l;
++
++		intr = ml_set_interrupts_enabled(FALSE);
++		for (l = 0; l < 3; l++) {
++			slot[l] = (volatile uint64_t *)phystokv(table) + ((far >> (30 - 9 * l)) & 0x1ff);
++			e[l] = *slot[l];
++			if ((e[l] & 3) != 3) {
++				break;
++			}
++			table = e[l] & 0x0000fffffffff000ULL;
++		}
++		for (l = 0; l < 3 && slot[l] != NULL; l++) {
++			__asm__ volatile ("dc civac, %0" :: "r"(slot[l]) : "memory");
++		}
++		__asm__ volatile ("dsb sy\n tlbi vmalle1\n dsb nsh\n isb\n at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(par_civac) : "r"(far));
++		(void)ml_set_interrupts_enabled(intr);
++		printf("SWEET LLWALK: far %#llx L1 %#llx L2 %#llx L3 %#llx (16K group %#llx %#llx %#llx %#llx) again %#llx %#llx %#llx par after civac %#llx\n",
++		    (unsigned long long)far, (unsigned long long)e[0], (unsigned long long)e[1], (unsigned long long)e[2],
++		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[0] : 0,
++		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[1] : 0,
++		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[2] : 0,
++		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[3] : 0,
++		    slot[0] ? (unsigned long long)*slot[0] : 0, slot[1] ? (unsigned long long)*slot[1] : 0,
++		    slot[2] ? (unsigned long long)*slot[2] : 0, (unsigned long long)par_civac);
++	}
 +}
 +
  static void
  sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
  {
-@@ -1388,6 +1421,10 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
+@@ -1388,6 +1454,10 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
  		return;
  	}
  
@@ -4865,7 +4898,7 @@ index 55e609a..e14fb64 100644
  	processor_t cur = current_processor(), target = PROCESSOR_NULL;
  	for (unsigned i = 0; i < processor_count && target == PROCESSOR_NULL; i++) {
  		processor_t p = cpu_to_processor((int)i);
-@@ -1911,7 +1948,7 @@ sleh_irq(arm_saved_state_t *state)
+@@ -1911,7 +1981,7 @@ sleh_irq(arm_saved_state_t *state)
  #endif
  
  
@@ -4874,7 +4907,7 @@ index 55e609a..e14fb64 100644
  	/*
  	 * sweet: TrustZone owns GIC Group 0, so the timer and IPIs that other
  	 * ARM64 targets take as FIQs arrive here as Group 1 IRQs.
-@@ -2186,3 +2223,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
+@@ -2186,3 +2256,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
  	panic_with_thread_kernel_state("Invalid kernel stack pointer (probable corruption).", &context->ss);
  }
  
