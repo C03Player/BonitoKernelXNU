@@ -58,3 +58,12 @@ unpacked to `/private/var/jb` the same way, plus a RunAtLoad job in `/System/Lib
 `dpkg -i` and `uicache`. **The job never ran**: no `exec dash`, and a `sweettrace=var/jb,xpc/launchd` boot showed only launchd opening
 the plist once, nothing under `/var/jb`. No hosted log shows the direct port's `dropbear` job starting either (not verified another way).
 Next: log failed posix_spawn calls in the hosted kernel. `/private/var/jb` and the apps are not on the saved changes.
+
+## 2026-11-29: 44 GiB volume, 34 GiB save area
+
+The save area now starts 16 GiB into the partition and takes the rest of it (`host/initramfs/xnu-save`); the existing store was copied
+there from 20 GiB with `dd` and compared (persistent dm snapshot stores can be moved and given a longer device). The hosted volume was
+grown to 44 GiB (28 GiB free) with `bonito/userland/hfsgrow`: XNU's own resize (`HFSIOC_RESIZE_VOLUME`) run once as a launchd job, in
+the saved changes only; the direct port's volume underneath keeps its 16 GiB. Mounting the saved volume from Linux must use the size in
+the volume header, not 33554432 sectors. The saved changes can hold 33.9 GiB of changes in all; if they fill up, they are lost whole.
+An image built before this uses the old area and must not be booted.

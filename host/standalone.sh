@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 IMG=work/host/linux-standalone.img
 case "$1" in
 build)
-	K=${2:-work/host/kernel.next}
+	K=${2:-work/host/kernel.fade}
 	[ -s "$K" ] || { echo "no kernel at $K"; exit 1; }
 	HOSTED_KERNEL=$K host/mkboot.sh $IMG "xnuauto xnusave reboot=0" > /dev/null
 	[ "$(stat -c %s $IMG)" -le 67108864 ] || { echo "$IMG is larger than the boot partition"; exit 1; }

@@ -4,8 +4,11 @@
 #   check  is there room, and do saved changes belong to this volume? (exit status; a new or reset area is prepared by "open")
 #   open   make /dev/mapper/iossaved; XNU uses it as its disk
 D=$2
-START=41943040		# sectors: 20 GiB into the partition
-LENGTH=16777216		# 8 GiB
+# 2026-11-29: the area starts right behind the 16 GiB volume and takes the rest of the partition (before: 8 GiB at 20 GiB; the store was
+# copied here). It takes every change, the iOS volume grown past its 16 GiB included (bonito/userland/hfsgrow, 44 GiB): if it ever fills,
+# the saved changes are lost as a whole, so the volume is kept well below base + area.
+START=33554432		# sectors: 16 GiB into the partition
+LENGTH=71211008		# 33.9 GiB
 HEAD=2048		# the first MiB holds our mark, the snapshot's store follows
 DM="/dm/ld-linux-aarch64.so.1 --library-path /dm /dm/dmsetup"
 
