@@ -123,9 +123,10 @@ for C in $CONFIGS; do
 	P=; [ -n "$G" ] && { P="gpu_pool_mb=$GP gpu_split=$S"; }
 	[ -n "$L" ] && P="$P low_mb=$L low_base=${LB:-0xe0000000}"
 	setsid insmod /hosted/xnu.ko $F $P $SVC $STATE $CAM input_in=/tmp/xnuinput image=xnu/kernel.macho adtprops=xnu/adtprops.bin model=iPhone10,3 mode=3 cpus=${XNU_CPUS:-8} ram_mb=$M monitor_cpu=0 $DISK bootargs="\"$A\"" "$@" > /tmp/xnu-insmod.log 2>&1 < /dev/null &
-	for i in 1 2 3 4 5 6; do sleep 1; grep -q 'Cannot allocate memory' /tmp/xnu-insmod.log && break; done
-	grep -q 'Cannot allocate memory' /tmp/xnu-insmod.log || { grep -q "can't insert" /tmp/xnu-insmod.log || ok=1; break; }
-	echo "no room for $C"
+	for i in 1 2 3 4 5 6; do sleep 1; grep -q "can't insert" /tmp/xnu-insmod.log && break; done
+	grep -q "can't insert" /tmp/xnu-insmod.log || { ok=1; break; }
+	# any refusal: the next, smaller setup (a block at a fixed address can be refused with other errors than "no memory")
+	if grep -q 'Cannot allocate memory' /tmp/xnu-insmod.log; then echo "no room for $C"; else echo "refused $C: $(cat /tmp/xnu-insmod.log)"; fi
 	sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory
 done
 [ -n "$ok" ] || { echo "XNU was not started (/tmp/xnu-insmod.log, dmesg)"; exit 1; }
