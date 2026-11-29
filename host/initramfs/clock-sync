@@ -1,0 +1,12 @@
+#!/bin/sh
+# clock-sync: the phone booted by itself (reboot=0) has only the image's build time. Once the network is up, take the time from a web
+# server's Date header (Android's connectivity check host; the box has no NTP client and its wget cannot resolve names), then every 6 h.
+H=connectivitycheck.gstatic.com
+while :; do
+	IP=$(nslookup $H 2>/dev/null | awk '/^Name:/{n=1} n&&/^Address/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/){print $i; exit}}')
+	T=
+	[ -n "$IP" ] && T=$(printf 'HEAD /generate_204 HTTP/1.0\r\nHost: %s\r\n\r\n' $H | timeout 10 nc "$IP" 80 |
+		sed -n 's/^[Dd]ate: [A-Za-z]*, \([0-9]* [A-Za-z]* 20[0-9]* [0-9:]*\) GMT.*/\1/p' |
+		awk '{ m = (index("JanFebMarAprMayJunJulAugSepOctNovDec", $2) + 2) / 3; if (m >= 1) printf "%04d-%02d-%02d %s", $3, m, $1, $4 }')
+	if [ -n "$T" ] && date -u -s "$T" > /dev/null; then echo "clock-sync: $T UTC"; sleep 21600; else sleep 15; fi
+done

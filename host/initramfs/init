@@ -1,6 +1,6 @@
 #!/bin/sh
 # Gate-1 test userland: USB Ethernet to the PC (172.31.254.2, same MACs and ids as the iOS gadget so bonito/tools/usbbridge.py works), telnet + http,
-# a report in /www, and a timed reboot to the bootloader (boot-arg reboot=SECS, default 240).
+# a report in /www, and a timed reboot to the bootloader (boot-arg reboot=SECS, default 240, 0: none).
 /bin/busybox --install -s /bin
 export PATH=/bin
 mount -t proc proc /proc
@@ -13,7 +13,9 @@ mount -t debugfs debugfs /sys/kernel/debug
 
 # the way back comes first: whatever hangs below, the phone returns to the bootloader
 T=$(sed -n 's/.*\breboot=\([0-9]*\).*/\1/p' /proc/cmdline); T=${T:-240}
-(sleep "$T"; sync; rebootto bootloader) &
+# reboot=0: no timer (host/standalone.sh: the phone booted by itself stays up)
+[ "$T" = 0 ] || (sleep "$T"; sync; rebootto bootloader) &
+[ "$T" = 0 ] && clock-sync > /dev/kmsg 2>&1 &
 
 # the DSI panel device has no modalias file, so coldplug misses its driver (display and GPU wait for it); this unit has the Samsung panel
 (sleep 2; modprobe panel-samsung-sofef00-bonito) &

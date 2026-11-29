@@ -1,5 +1,14 @@
 # Booting iOS from the phone itself (slot B)
 
+## 2026-11-29: slot B now holds the hosted iOS
+
+`host/standalone.sh build|flash|arm|disarm` (image: the hosted Linux with `xnuauto xnusave reboot=0`, kernel.next); on another computer
+`host/laptop/rearm.sh` or `rearm.bat` gives slot B its three starts again. It was started once from the flashed slot: saved changes in
+use, home screen process up, no panic in 3 minutes, and `clock-sync` set the clock over Wi-Fi (the image has only its build time). No
+timed reboot; a restart from iOS or an iOS panic leads to fastboot. The USB root shell without a password is on in this image too. The
+direct port's image that was in `boot_b` is in `/usb/work/standalone/ios-standalone4.img`; booting it again would write the iOS volume
+and the saved changes would then be refused. The rest of this page is about the direct port.
+
 Normally every test boots through `fastboot boot` from the PC. Slot B can boot the iOS shim image by itself instead.
 
 ## How it is set up

@@ -18,6 +18,7 @@ echo "root:x:0:" > "$R/etc/group"
 ln -s busybox "$R/bin/sh"
 install -m755 host/initramfs/init "$R/init"
 install -m755 host/initramfs/report "$R/bin/report"
+install -m755 host/initramfs/clock-sync "$R/bin/clock-sync"
 install -m755 host/initramfs/cam-up "$R/bin/cam-up"
 gcc -static -O3 -s -Wall -o "$R/bin/camcap" host/camcap.c -lm
 gcc -static -Os -s -o "$R/bin/rebootto" host/rebootto.c
