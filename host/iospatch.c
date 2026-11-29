@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #define CHUNK (4 << 20)
+#define MAX_PATCHES 64
 
 static int hex(const char *s, unsigned char *out, int max)
 {
@@ -56,9 +57,20 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	unsigned char *buf = malloc(CHUNK + 64);
+	/*
+	 * Every place is looked up before anything is written: the bytes of one patch may include the instruction another one replaces
+	 * (neighbouring instructions). Writing as we went, the neighbour was then not found where it is, and the search of the whole device
+	 * patched some other place with the same bytes (the accounts patch, until 2026-11-29).
+	 */
+	static struct {
+		long long off;
+		int found, at, m;
+		unsigned char rep[64];
+	} p[MAX_PATCHES];
+	int count = 0;
 	while (buf && fgets(line, sizeof(line), list)) {
 		if (sscanf(line, "%lli %128s %d %128s", &hint, text, &at, with) != 4 || !(n = hex(text, sig, sizeof(sig))) ||
-		    !(m = hex(with, rep, sizeof(rep))) || at < 0 || at + m > n) {
+		    !(m = hex(with, rep, sizeof(rep))) || at < 0 || at + m > n || count == MAX_PATCHES) {
 			failed = printf("iospatch: bad line: %s", line);
 			continue;
 		}
@@ -76,12 +88,21 @@ int main(int argc, char **argv)
 				found = a ? 1 : 2;
 			}
 		}
-		if (found == 1 && pwrite(fd, rep, m, off + at) != m)
-			found = 0;
-		if (found)
-			printf("iospatch: %d bytes at device offset %#llx %s\n", m, off + at, found == 1 ? "patched" : "were already patched");
-		else
+		if (!found) {
 			failed = printf("iospatch: not found: %s\n", text);
+			continue;
+		}
+		p[count].off = off + at;
+		p[count].found = found;
+		p[count].m = m;
+		memcpy(p[count++].rep, rep, m);
+	}
+	for (int i = 0; i < count; i++) {
+		if (p[i].found == 1 && pwrite(fd, p[i].rep, p[i].m, p[i].off) != p[i].m) {
+			failed = printf("iospatch: cannot write at device offset %#llx\n", p[i].off);
+			continue;
+		}
+		printf("iospatch: %d bytes at device offset %#llx %s\n", p[i].m, p[i].off, p[i].found == 1 ? "patched" : "were already patched");
 	}
 	if (fsync(fd))
 		failed = 1;

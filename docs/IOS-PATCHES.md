@@ -92,3 +92,11 @@ commands the saved system panicked with `chgproccnt: lost user` (kern_proc.c). T
 Fixed kernel (CI run 46182579217), test copy: `bonito/userland/persona-stress`, run as `mobile` by a LaunchDaemon, started 600 root
 children this way; all ran as root, no panic. An earlier run with a first version of the program logged only 503 spawns and no verdict
 (cause unknown). The program was not run against the faulty kernel.
+
+## The patcher put neighbouring instructions in the wrong places (fixed 2026-11-29)
+
+`host/iospatch.c` looked a patch up only after writing the ones before it. The bytes that identify a patch include its neighbours, so of
+the three-instruction accounts patch only the first landed; the other two were found "elsewhere" on the disk (offsets 0x1e42a78e8 and
+0x63b2a9f4 in a phone's boot log, other code than meant) and written there, into the snapshot in RAM. All places are now looked up before
+any write. Checked on this computer with a sparse stand-in of the disk (all changes where meant); not yet booted. What the two misplaced
+words broke is not known.
