@@ -13,8 +13,21 @@ level() {	# 8 hex digits -> 0..1000
 	else echo $(((((bits & 0x7fffff) | 0x800000) * 1000) >> (150 - e)))
 	fi
 }
+# "display off": the panel dims to nothing in about 150 ms (the hosted framebuffer is cleared after that); "display on": back to the level.
+STEPS="80 60 44 30 19 10 4 0"	# percent of the level, eye-even
+off=
+want=$(cat $B/brightness)
 cat ${1:-/dev/kmsg} | while read -r line; do
 	case "$line" in
+	*"SWEET FB: display off"*)
+		[ -n "$off" ] && continue
+		off=1
+		for p in $STEPS; do echo $((want * p / 100)) > $B/brightness; ${NAP:-usleep 20000}; done
+		continue ;;
+	*"SWEET FB: display on"*)
+		off=
+		echo $want > $B/brightness
+		continue ;;
 	*"SWEET BRIGHTNESS: "????????) ;;
 	*) continue ;;
 	esac
@@ -24,5 +37,6 @@ cat ${1:-/dev/kmsg} | while read -r line; do
 	v=$((l * l / 1000 * max / 1000))
 	[ $v -lt 4 ] && v=4
 	[ $v -gt $max ] && v=$max
-	echo $v > $B/brightness
+	want=$v
+	[ -n "$off" ] || echo $v > $B/brightness
 done
