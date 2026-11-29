@@ -3858,50 +3858,10 @@ index a6af1b9..85babed 100644
  		max_cpus_initialized = MAX_CPUS_WAIT;
  		lck_mtx_sleep(&max_cpus_lock, LCK_SLEEP_DEFAULT, &max_cpus_initialized, THREAD_UNINT);
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index bd099f8..80e63cf 100644
+index bd099f8..03d89b6 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -607,9 +607,39 @@ pte_set_wired(pmap_t pmap, pt_entry_t *ptep, boolean_t wired)
-  *            in this value will automatically be incremented for each PTE
-  *            write.
-  */
-+/*
-+ * LINUX64 diagnostics: who writes the entry of a livelocked address. sleh.c sets the watched entry (first of a VM page's run) and
-+ * prints this ring: each write's value, thread and return addresses.
-+ */
-+pt_entry_t *volatile linux64_watch_ptep;
-+struct linux64_watch_write linux64_watch_ring[LINUX64_WATCH_RING];
-+uint32_t linux64_watch_count;
-+
-+static __attribute__((noinline)) void
-+linux64_watch_record(pt_entry_t pte)
-+{
-+	struct linux64_watch_write *w = &linux64_watch_ring[os_atomic_inc_orig(&linux64_watch_count, relaxed) % LINUX64_WATCH_RING];
-+	uintptr_t *fp = __builtin_frame_address(0);
-+
-+	w->pte = pte;
-+	w->thread = current_thread();
-+	w->time = mach_absolute_time();
-+	for (int i = 0; i < LINUX64_WATCH_FRAMES; i++) {
-+		w->lr[i] = 0;
-+		if (fp != NULL && ((uintptr_t)fp >> 40) == 0xffffff) {
-+			w->lr[i] = fp[1] | 0xffffff8000000000UL;
-+			fp = (uintptr_t *)fp[0];
-+		}
-+	}
-+}
-+
- static void
- write_pte_fast(pt_entry_t *ptep, pt_entry_t pte)
- {
-+	if (__improbable(ptep == linux64_watch_ptep)) {
-+		linux64_watch_record(pte);
-+	}
-+
- 	/**
- 	 * The PAGE_SHIFT (and in turn, the PAGE_RATIO) can be a variable on some
- 	 * systems, which is why it's checked at runtime instead of compile time.
-@@ -10075,8 +10105,12 @@ pmap_cache_attributes(
+@@ -10075,8 +10075,12 @@ pmap_cache_attributes(
  	assert(vm_last_phys > vm_first_phys); // Check that pmap has been bootstrapped
  
  	if (!pa_valid(paddr)) {
@@ -3915,7 +3875,7 @@ index bd099f8..80e63cf 100644
  	}
  
  	result = VM_WIMG_DEFAULT;
-@@ -10892,7 +10926,8 @@ pmap_create_commpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kern
+@@ -10892,7 +10896,8 @@ pmap_create_commpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kern
  	vm_map_address_t commpage_text_va = 0;
  
  	do {
@@ -3925,29 +3885,6 @@ index bd099f8..80e63cf 100644
  
  		// Generate a VA for the commpage text with the same root and twig index as data
  		// comm page, but with new leaf index we've just generated.
-diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
-index 75f3db0..ecaa0cc 100644
---- a/osfmk/arm/pmap/pmap.h
-+++ b/osfmk/arm/pmap/pmap.h
-@@ -859,4 +859,18 @@ extern kern_return_t pmap_test_text_corruption(pmap_paddr_t);
- #define ARM_KERNEL_PROTECT_EXCEPTION_START ((~((ARM_TT_ROOT_SIZE + ARM_TT_ROOT_INDEX_MASK) / 2ULL)) + 1ULL)
- #endif /* __ARM_KERNEL_PROTECT__ */
- 
-+#ifndef ASSEMBLER
-+/* LINUX64 diagnostics (pmap.c, sleh.c) */
-+#define LINUX64_WATCH_RING 12
-+#define LINUX64_WATCH_FRAMES 6
-+struct linux64_watch_write {
-+	uint64_t pte, time;
-+	void *thread;
-+	uintptr_t lr[LINUX64_WATCH_FRAMES];
-+};
-+extern pt_entry_t *volatile linux64_watch_ptep;
-+extern struct linux64_watch_write linux64_watch_ring[LINUX64_WATCH_RING];
-+extern uint32_t linux64_watch_count;
-+#endif
-+
- #endif /* #ifndef _ARM_PMAP_H_ */
 diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
 index 2883f63..bf61a31 100644
 --- a/osfmk/arm/pmap/pmap_data.h
@@ -4867,18 +4804,10 @@ index 6fe6afb..9ba9ab4 100644
  /*
   * Access protection bit values (TTEs and PTEs), stage 1
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index 55e609a..6c81ad9 100644
+index 55e609a..d2e21e3 100644
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
-@@ -60,6 +60,7 @@
- 
- #include <vm/vm_page.h>
- #include <vm/pmap.h>
-+#include <arm/pmap/pmap.h>	/* LINUX64: linux64_watch_* */
- #include <vm/vm_fault.h>
- #include <vm/vm_kern.h>
- 
-@@ -72,6 +73,8 @@
+@@ -72,6 +72,8 @@
  #include <kern/telemetry.h>
  #endif
  
@@ -4887,162 +4816,23 @@ index 55e609a..6c81ad9 100644
  #include <prng/entropy.h>
  
  
-@@ -1370,7 +1373,91 @@ static struct {
- 	uint32_t n;
- } sweet_ll[SWEET_LL_SLOTS];
+@@ -1377,6 +1379,15 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
+ 	unsigned slot = (unsigned)(((uintptr_t)th >> 8) % SWEET_LL_SLOTS);
+ 	uint64_t pc = get_saved_state_pc(state);
  
-+/* LINUX64: the L3 descriptor software reads for a user address of the running pmap (4 KB granule, 39-bit); ~0 where the walk ends early */
-+static uint64_t
-+sweet_ll_pte(pmap_t pmap, uint64_t va, volatile uint64_t **slot)
-+{
-+	uint64_t table = pmap->ttep, e = 0;
-+
-+	for (int l = 0; l < 3; l++) {
-+		volatile uint64_t *p = (volatile uint64_t *)phystokv(table) + ((va >> (30 - 9 * l)) & 0x1ff);
-+		e = *p;
-+		if (l == 2 && slot != NULL) {
-+			*slot = (volatile uint64_t *)((uintptr_t)p & ~31UL);
-+		}
-+		if (l < 2 && (e & 3) != 3) {
-+			return ~0ULL;
-+		}
-+		table = e & 0x0000fffffffff000ULL;
-+	}
-+	return e;
-+}
-+
-+/*
-+ * LINUX64: what the stuck CPU itself sees, for the first livelocks of a run: the faulting instruction, the table registers against the
-+ * thread's pmap, and the hardware's own answer for the address (AT S1E0R/W: PAR_EL1), before and after a local TLB flush.
-+ */
- static void
-+sweet_livelock_report(thread_t th, uint64_t pc, uint64_t far, uint32_t esr)
-+{
-+	static uint32_t reports;
-+	uint32_t insn = 0;
-+	uint64_t par_r, par_w, par_after, ttbr0, tcr;
-+	boolean_t intr;
-+
-+	if (os_atomic_inc(&reports, relaxed) > 40) {
++	/*
++	 * LINUX64: the livelock is a fault on an address that IS mapped. A fault on an unmapped one is real work, however often the same
++	 * instruction takes it: programs allocate, touch and free the same address in a loop (seen 2026-11-29: the reports traced in a
++	 * hosted run were threads whose own mach_vm_deallocate had removed the mapping between two faults).
++	 */
++	if (pmap_find_phys(th->map->pmap, far) == 0) {
++		sweet_ll[slot].th = NULL;
 +		return;
 +	}
-+	if (copyin((user_addr_t)pc, &insn, sizeof(insn)) != 0) {
-+		insn = 0;
-+	}
-+	intr = ml_set_interrupts_enabled(FALSE);
-+	ttbr0 = __builtin_arm_rsr64("TTBR0_EL1");
-+	tcr = __builtin_arm_rsr64("TCR_EL1");
-+	__asm__ volatile ("at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(par_r) : "r"(far));
-+	__asm__ volatile ("at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par_w) : "r"(far));
-+	__asm__ volatile ("dsb nshst\n tlbi vmalle1\n dsb nsh\n isb\n at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par_after) : "r"(far));
-+	(void)ml_set_interrupts_enabled(intr);
-+	printf("SWEET LLINFO: pc %#llx insn %#x far %#llx esr %#x ttbr0 %#llx map ttep %#llx asid %u tcr %#llx par r %#llx w %#llx after-flush %#llx\n",
-+	    (unsigned long long)pc, insn, (unsigned long long)far, esr, (unsigned long long)ttbr0,
-+	    (unsigned long long)th->map->pmap->ttep, (unsigned)th->map->pmap->hw_asid, (unsigned long long)tcr,
-+	    (unsigned long long)par_r, (unsigned long long)par_w, (unsigned long long)par_after);
-+
-+	/*
-+	 * The tables as software reads them (4 KB granule, 39-bit user addresses: three levels from L1), then the walker's answer again after
-+	 * each entry on the path is cleaned and invalidated to memory: a valid path that the walker accepts only after that was not coherent.
-+	 */
-+	if (((tcr >> 14) & 3) == 0 && (tcr & 0x3f) == 25) {
-+		uint64_t table = ttbr0 & 0x0000fffffffff000ULL, e[3] = { 0, 0, 0 }, par_civac;
-+		volatile uint64_t *slot[3] = { NULL, NULL, NULL };
-+		int l;
-+
-+		intr = ml_set_interrupts_enabled(FALSE);
-+		for (l = 0; l < 3; l++) {
-+			slot[l] = (volatile uint64_t *)phystokv(table) + ((far >> (30 - 9 * l)) & 0x1ff);
-+			e[l] = *slot[l];
-+			if ((e[l] & 3) != 3) {
-+				break;
-+			}
-+			table = e[l] & 0x0000fffffffff000ULL;
-+		}
-+		for (l = 0; l < 3 && slot[l] != NULL; l++) {
-+			__asm__ volatile ("dc civac, %0" :: "r"(slot[l]) : "memory");
-+		}
-+		__asm__ volatile ("dsb sy\n tlbi vmalle1\n dsb nsh\n isb\n at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(par_civac) : "r"(far));
-+		(void)ml_set_interrupts_enabled(intr);
-+		printf("SWEET LLWALK: far %#llx L1 %#llx L2 %#llx L3 %#llx (16K group %#llx %#llx %#llx %#llx) again %#llx %#llx %#llx par after civac %#llx\n",
-+		    (unsigned long long)far, (unsigned long long)e[0], (unsigned long long)e[1], (unsigned long long)e[2],
-+		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[0] : 0,
-+		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[1] : 0,
-+		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[2] : 0,
-+		    slot[2] ? (unsigned long long)((volatile uint64_t *)((uintptr_t)slot[2] & ~31ULL))[3] : 0,
-+		    slot[0] ? (unsigned long long)*slot[0] : 0, slot[1] ? (unsigned long long)*slot[1] : 0,
-+		    slot[2] ? (unsigned long long)*slot[2] : 0, (unsigned long long)par_civac);
-+	}
-+}
-+
-+static boolean_t
- sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
- {
- 	thread_t th = current_thread();
-@@ -1382,10 +1469,14 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
+ 	if (sweet_ll[slot].th != th || sweet_ll[slot].pc != pc || sweet_ll[slot].far != (uint64_t)far) {
+ 		sweet_ll[slot].th = th;
  		sweet_ll[slot].pc = pc;
- 		sweet_ll[slot].far = (uint64_t)far;
- 		sweet_ll[slot].n = 1;
--		return;
-+		return FALSE;
- 	}
- 	if (++sweet_ll[slot].n % SWEET_LL_REPEATS != 0) {
--		return;
-+		return FALSE;
-+	}
-+
-+	if (sweet_ll[slot].n == SWEET_LL_REPEATS) {
-+		sweet_livelock_report(th, pc, (uint64_t)far, (uint32_t)get_saved_state_esr(state));
- 	}
- 
- 	processor_t cur = current_processor(), target = PROCESSOR_NULL;
-@@ -1402,6 +1493,7 @@ sweet_livelock_check(arm_saved_state_t *state, vm_offset_t far)
- 		thread_block(THREAD_CONTINUE_NULL);
- 		thread_bind(old);
- 	}
-+	return TRUE;
- }
- 
- static void
-@@ -1438,8 +1530,9 @@ handle_user_abort(arm_saved_state_t *state, uint32_t esr, vm_offset_t fault_addr
- 			vm_fault_addr = tbi_clear(fault_addr);
- 		}
- 
-+		boolean_t stuck = FALSE;
- 		if (is_translation_fault(fault_code)) {
--			sweet_livelock_check(state, vm_fault_addr);
-+			stuck = sweet_livelock_check(state, vm_fault_addr);
- 		}
- 
- 		/* check to see if it is just a pmap ref/modify fault */
-@@ -1457,6 +1550,26 @@ handle_user_abort(arm_saved_state_t *state, uint32_t esr, vm_offset_t fault_addr
- 				    /* caller_pmap */ NULL, /* caller_pmap_addr */ 0);
- 			}
- 		}
-+		if (stuck) {	/* LINUX64: what this try of a livelocked fault did, and the writes to its entry since the last one */
-+			static uint32_t after;
-+			volatile uint64_t *watch = NULL;
-+			if (os_atomic_inc(&after, relaxed) <= 40) {
-+				uint32_t n = linux64_watch_count;
-+				for (uint32_t i = n > LINUX64_WATCH_RING ? n - LINUX64_WATCH_RING : 0; linux64_watch_ptep != NULL && i < n; i++) {
-+					struct linux64_watch_write w = linux64_watch_ring[i % LINUX64_WATCH_RING];
-+					printf("SWEET LLWRITE: %u/%u pte %#llx thread %p time %llu from %#lx %#lx %#lx %#lx %#lx %#lx (sleh %p)\n", i, n,
-+					    w.pte, w.thread, w.time, w.lr[0], w.lr[1], w.lr[2], w.lr[3], w.lr[4], w.lr[5], (void *)&sweet_ll_pte);
-+				}
-+				printf("SWEET LLAFTER: far %#llx type %#x vm_fault %d pte now %#llx found page %#x thread state %#x sched_flags %#x\n",
-+				    (unsigned long long)vm_fault_addr, fault_type, result,
-+				    (unsigned long long)sweet_ll_pte(map->pmap, vm_fault_addr, &watch),
-+				    pmap_find_phys(map->pmap, vm_fault_addr), thread->state, thread->sched_flags);
-+				/* from here on, this entry's writes are recorded (up to the next livelock of any address) */
-+				linux64_watch_ptep = NULL;
-+				linux64_watch_count = 0;
-+				linux64_watch_ptep = (pt_entry_t *)(uintptr_t)watch;
-+			}
-+		}
- 		if (thread->t_rr_state.trr_fault_state != TRR_FAULT_NONE) {
- 			thread_reset_pcs_done_faulting(thread);
- 		}
-@@ -1911,7 +2024,7 @@ sleh_irq(arm_saved_state_t *state)
+@@ -1911,7 +1922,7 @@ sleh_irq(arm_saved_state_t *state)
  #endif
  
  
@@ -5051,7 +4841,7 @@ index 55e609a..6c81ad9 100644
  	/*
  	 * sweet: TrustZone owns GIC Group 0, so the timer and IPIs that other
  	 * ARM64 targets take as FIQs arrive here as Group 1 IRQs.
-@@ -2186,3 +2299,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
+@@ -2186,3 +2197,285 @@ sleh_invalid_stack(arm_context_t *context, uint32_t esr __unused, vm_offset_t fa
  	panic_with_thread_kernel_state("Invalid kernel stack pointer (probable corruption).", &context->ss);
  }
  
