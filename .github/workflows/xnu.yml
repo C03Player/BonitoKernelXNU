@@ -135,6 +135,8 @@ jobs:
         run: |
           mkdir -p out
           cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
+          # a RELEASE kernel is stripped to its exports; xnu.ko looks its symbols up by name, so it needs the unstripped one
+          find dxb/build -name 'kernel.release.*.unstripped' -exec cp {} out/ \;
           ls -la out
           (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
 
