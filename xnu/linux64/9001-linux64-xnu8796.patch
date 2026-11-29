@@ -1550,7 +1550,7 @@ index d405964..3033246 100644
  static LCK_GRP_DECLARE(sweet_pmem_grp, "sweet_pmem");
  static LCK_MTX_DECLARE(sweet_pmem_lock, &sweet_pmem_grp);
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-index bb2a2bf..a225d63 100644
+index bb2a2bf..4204cca 100644
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
 @@ -405,6 +405,81 @@ void (*unmountroot_pre_hook)(void);
@@ -1608,7 +1608,7 @@ index bb2a2bf..a225d63 100644
 +{
 +	sweet_plugin_write("/private/var/local/mtl2-clients",
 +	    "SpringBoard PosterBoard AegirPoster CollectionsPoster com.apple.WebKit.GPU com.apple.WebKit.WebContent "
-+	    "Maps Weather Freeform Measure Compass Magnifier\n");
++	    "Maps Weather Freeform Measure Compass Magnifier TikTok\n");
 +	/* debugging switches of the plugin, one boot-arg each */
 +	if (sweet_plugin_flag("sweetmesalog")) {        /* Turnip's own messages on the console */
 +		sweet_plugin_write("/private/var/local/mtl2-tu-debug", "default\n");     /* leaves TU_DEBUG and MESA_LOG_FILE to mtl2-env */
