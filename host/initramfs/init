@@ -51,7 +51,8 @@ ifconfig usb0 172.31.254.2 netmask 255.255.255.252 up
 dmesg > /www/dmesg.txt
 # on the cable only: both are open to whoever reaches them (a root shell without a password), and the phone joins real Wi-Fi networks
 telnetd -b 172.31.254.2 -l /bin/sh
-httpd -p 172.31.254.2:80 -h /www
+# -f with our own '&': as a daemon busybox's httpd lost its socket and spun on one core for the whole run (found 2026-11-29 with host/profile.py)
+httpd -f -p 172.31.254.2:80 -h /www < /dev/null > /dev/null 2>&1 &
 report > /www/report.txt 2>&1 &
 # boot-arg xnuauto (host/boot-ios.sh): straight into iOS, nothing to type
 if grep -qw xnuauto /proc/cmdline && command -v xnu-run > /dev/null; then

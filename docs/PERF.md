@@ -177,3 +177,49 @@ messages (85 to 25) but did not make scrolling faster, so it is not done.
 fills the 1920 MB CMA area; smaller setups are tried if the blocks cannot be allocated. Checked: it started on a RAM copy and on the saved
 system, home screen drawn, Linux had about 0.8 GB available. Speed was **not measured** (the user stopped the benchmark). Earlier single
 runs had 6 CPUs slower than 4 (14.3 against about 15.3 fps), so 4 may still be faster: `XNU_CPUS=4`, or the default in `host/initramfs/xnu-run`.
+
+## Hosted: profiler, two blocks of RAM (2026-11-29)
+
+`host/profile.py [SECONDS]` (phone booted, bridge up): CPU time per Linux thread, xnu.ko's host calls (`perf=1`), iOS's user-space
+exception classes, clock speeds, memory, storage. It does not split the time inside XNU by iOS process or function.
+
+**Found and fixed:** the initramfs's status web server ran in a loop on one core (87% of a core) for the whole run: busybox `httpd` lost
+its socket as a daemon. `host/initramfs/init` runs it with `-f`.
+
+**Memory under load**, on throwaway copies, 6 programs x 150 MB x 20 rounds of pattern write and check (`persona-stress/memtest.c`), one
+run each, DEVELOPMENT kernel:
+
+| iOS RAM (blocks) | GPU pool | All 120 rounds |
+|---|---|---|
+| 1728 MB (one) | 512 | not finished: 25 rounds in about 12 min, heavy paging from storage |
+| 2176 MB (1792 + 384) | 512 | 126 s |
+| 2432 MB (1792 + 640) | 256 | 101 s |
+
+No wrong word was read back, no kernel panic. The final `mem-passed` mark never appeared in the two finished runs although every round had
+reported: cause unknown. The earlier "stall" with two blocks was memory pressure and a test version in which only one program reported.
+
+**Default now** (a kernel that knows the hole only): `1856:512:1:384:0xe0000000`, 2240 MB for iOS and the 512 MB pool; booted at once,
+home screen, Settings and Safari drawn. Option: `XNU_CONFIGS=1856:256:1:640:0xd0000000` (2496 MB, 256 MB pool; booted, apps drawn, the
+pool reached 201 MB with a few apps, so it is tight). `...:768:0xc8000000` found no room at boot. Older kernels get the one-block setups.
+
+**RELEASE kernel:** the first build panicked at launchd start. The cause was not code signing (despite the `CS_KILLED` in the message):
+exit reason 9/14 is `EXEC_EXIT_REASON_WRONG_PLATFORM`, and only DEVELOPMENT/DEBUG builds let iOS binaries spawn on this machine config.
+Fixed (kern_exec.c). Then it ran the memory test in 119 s against 118-129 s for DEVELOPMENT builds, and reached the same boot steps at
+about the same times: no gain seen, so DEVELOPMENT stays (CI keeps the unstripped RELEASE file, xnu.ko needs the symbols).
+
+**CPU governor:** memory test 122 s with `schedutil`, 117 s with `performance` (one run each, within the spread of other runs); the
+hottest CPU sensor read 35.5 against 43.2 degrees. Not changed. With `schedutil` the two fast cores averaged about 1000 of 1996 MHz.
+
+**GPU clock:** at most 430 MHz. The mainline driver took the chip's speed bin without a warning, and the stock device tree gives bins
+0 and 90 the same 430 MHz limit: nothing to gain there. **Do not read the fuses on the test boot** to check: a raw read of qfprom raised
+a synchronous external abort and the next read hung a CPU, with no reboot.
+
+**The hosted "page fault livelock" messages were false positives.** Traced (the faulting CPU's tables, `AT S1E0R`, then every write to
+the entry): the faulting address was simply not mapped, `vm_fault` mapped it each time, and the same thread's `mach_vm_deallocate`
+removed it before its next fault: a program's allocate-touch-free loop at one address (a 16-byte load, `ldur q0, [x0, #0x58]`). The
+detector (patch 0170) counted faults by thread, pc and address only. It now counts only faults on addresses that are mapped; the next
+run, 20 minutes with the memory test, logged none (5 to some hundred before). This says nothing about the direct port's boot stalls.
+
+**iOS processes** (`profile.py`, kernel with `dump_threads=2`): in the first minutes after boot `coreduetd` took 70% of a core (XNU
+itself logged it as burning CPU), about 6 minutes in it was 17% and the wallpaper plug-ins and PosterBoard were the largest; after about
+20 minutes all processes together took 7% of a core. The Linux threads then still took 53% of a core: the cost of hosting while idle.

@@ -1107,7 +1107,7 @@ static void put_str(char **p, const char *s) { while (*s) *(*p)++ = *s++; }
 static void put_hex(char **p, unsigned long v) { for (int i = 44; i >= 0; i -= 4) *(*p)++ = "0123456789abcdef"[(v >> i) & 15]; }
 
 /* XNU's counters (enum linux64_counter) every 2 s for the first 3 minutes, then every 20 s */
-/* writing 1 asks XNU for a dump of its threads at its next idle (/sys/module/xnu/parameters/dump_threads) */
+/* writing 1 asks XNU for a dump of its threads at its next idle, 2 for each process's CPU time (/sys/module/xnu/parameters/dump_threads) */
 static int dump_threads;
 module_param(dump_threads, int, 0644);
 
@@ -1169,7 +1169,7 @@ static int monitor_fn(void *arg)
 	while (!fki_thread_should_stop()) {
 		fki_msleep(2000);
 		if (xnu_dbg && *(volatile int *)&dump_threads) {
-			((volatile unsigned long *)xnu_dbg)[LINUX64_CTR_DUMP_REQ] = 1;
+			((volatile unsigned long *)xnu_dbg)[LINUX64_CTR_DUMP_REQ] = dump_threads;	/* 2: CPU times per process */
 			dump_threads = 0;
 		}
 		{	/* a CPU in XNU that has not called the host for 2 s holds its Linux CPU with interrupts masked */
@@ -1374,9 +1374,11 @@ static int run_m2b(void)
 		err = fki_contig_alloc((u64_t)ram_mb << 20, &high_region);
 		if (!err) {
 			u64_t low_end = img.region.pa + img.region.size;
+			/* the kernel wants the hole on 32 MiB boundaries: the upper block's first pages up to one stay unused */
+			u64_t high_start = (high_region.pa + 0x1ffffffULL) & ~0x1ffffffULL;
 			hole[0] = low_end;
-			hole[1] = high_region.pa - low_end;
-			if (!high_region.va || high_region.pa <= low_end || ((high_region.pa | low_end) & 0x1ffffffULL) ||
+			hole[1] = high_start - low_end;
+			if (!high_region.va || high_region.pa <= low_end || (low_end & 0x1ffffffULL) ||
 			    want - ((u64_t)ram_mb << 20) + (64ULL << 20) > img.region.size) {
 				logkv("xnu: the two blocks do not fit together, upper at", high_region.pa);
 				fki_contig_free(&high_region);
@@ -1390,6 +1392,7 @@ static int run_m2b(void)
 		}
 		logkv("xnu: upper block at phys", high_region.pa);
 		logkv("xnu: upper block size", high_region.size);
+		logkv("xnu: DRAM hole size", hole[1]);
 	} else {
 		err = fki_contig_alloc(want, &img.region);
 		if (err) { logkv("xnu: contiguous allocation failed, err", (u64_t)err); return err; }

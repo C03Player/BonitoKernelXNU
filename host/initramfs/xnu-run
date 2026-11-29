@@ -106,15 +106,22 @@ A="${XNU_BOOTARGS:+$XNU_BOOTARGS }$A"
 # XNU's memory is one contiguous block, which Linux cannot always put together (seen after much file traffic): then again with the caches
 # dropped, and with less. XNU_RAM=MB (with XNU_GPU_POOL, XNU_GPU_SPLIT): that one only. (insmod stays for the whole run: a failure shows within seconds.)
 ok=
-# RAM:POOL:SPLIT[:LOW], the largest first. LOW: a second block of that many MB at 0xe0000000, on top of RAM (the kernel must know the hole).
-# SPLIT 1: the GPU pool is a block of its own and XNU's RAM can fill the CMA area; 0: both in one block.
-CONFIGS=${XNU_CONFIGS:-1856:512:1 1792:512:1 1728:512:1 1664:384:0 1408:384:0 1408:384:0 1216:384:0 1088:384:0}
-[ -n "$XNU_RAM" ] && CONFIGS=$XNU_RAM:${XNU_GPU_POOL:-384}:${XNU_GPU_SPLIT:-0}${XNU_LOW:+:$XNU_LOW}
+# RAM:POOL:SPLIT[:LOW:BASE], the largest first. LOW: a second block of that many MB at BASE (default 0xe0000000), below RAM; it must end
+# by 0xf8000000, where the host's own buffers start. Only a kernel that knows the hole between the blocks gets these (an older one would use
+# the hole as RAM). SPLIT 1: the GPU pool is a block of its own and XNU's RAM can fill the CMA area; 0: both in one block. A pool of 384 MB
+# on its own takes 512 of the host's memory (contiguous pages come in powers of two).
+# Default: 2240 MB with the 512 MB pool kept. More RAM for a smaller pool, XNU_CONFIGS=1856:256:1:640:0xd0000000 (2496 MB): not the default,
+# since the pool reached 201 MB with only a few apps open (2026-11-29).
+TWO="1856:512:1:384:0xe0000000 1792:512:1:384:0xe0000000"
+grep -q linux64-dram-hole /lib/firmware/xnu/kernel.macho || TWO=
+CONFIGS=${XNU_CONFIGS:-$TWO 1856:512:1 1792:512:1 1728:512:1 1664:384:0 1408:384:0 1408:384:0 1216:384:0 1088:384:0}
+[ -n "$XNU_RAM" ] && CONFIGS=$XNU_RAM:${XNU_GPU_POOL:-384}:${XNU_GPU_SPLIT:-0}${XNU_LOW:+:$XNU_LOW:${XNU_LOW_BASE:-0xe0000000}}
 for C in $CONFIGS; do
-	IFS=: read -r M GP S L <<-X
+	IFS=: read -r M GP S L LB <<-X
 		$C
 	X
-	P=; [ -n "$G" ] && { P="gpu_pool_mb=$GP gpu_split=$S ${L:+low_mb=$L}"; }
+	P=; [ -n "$G" ] && { P="gpu_pool_mb=$GP gpu_split=$S"; }
+	[ -n "$L" ] && P="$P low_mb=$L low_base=${LB:-0xe0000000}"
 	setsid insmod /hosted/xnu.ko $F $P $SVC $STATE $CAM input_in=/tmp/xnuinput image=xnu/kernel.macho adtprops=xnu/adtprops.bin model=iPhone10,3 mode=3 cpus=${XNU_CPUS:-8} ram_mb=$M monitor_cpu=0 $DISK bootargs="\"$A\"" "$@" > /tmp/xnu-insmod.log 2>&1 < /dev/null &
 	for i in 1 2 3 4 5 6; do sleep 1; grep -q 'Cannot allocate memory' /tmp/xnu-insmod.log && break; done
 	grep -q 'Cannot allocate memory' /tmp/xnu-insmod.log || { grep -q "can't insert" /tmp/xnu-insmod.log || ok=1; break; }
