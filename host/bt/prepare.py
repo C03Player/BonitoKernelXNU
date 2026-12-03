@@ -3,12 +3,20 @@
 (docs/BLUETOOTH.md). bt.dd patches bluetoothd's "run BlueTool" function (iOS 16.7, iPhone10,3) to report success, and its page's code hash."""
 import hashlib, os, plistlib, struct, sys
 
-AT, WAS, NOW = 2564148, bytes.fromhex('ff8304d1e9230c6d'), struct.pack('<II', 0x52800000, 0xd65f03c0)	# mov w0, #0; ret
+PATCHES = [	# (file offset, bytes there, bytes put there)
+    (0x272034, 'ff8304d1e9230c6d', struct.pack('<II', 0x52800000, 0xd65f03c0)),	# "run BlueTool": mov w0, #0; ret
+    # the PAN (network sharing) connect that fails at once on this chip's stack: reported as under way (mov x19, xzr; b <return>). Its failure
+    # made Settings put up "unsuccessful" before pairing had begun, and then ignore the pairing code (docs/BLUETOOTH.md)
+    (0x48f074, 'f30300aa20010034', struct.pack('<II', 0xaa1f03f3, 0x14000009)),
+]
+
 binary, daemon, tool, out = sys.argv[1:]
 d = open(binary, 'rb').read()
-assert d[AT:AT + 8] == WAS, 'not the bluetoothd this was written for'
-new = d[:AT] + NOW + d[AT + 8:]
-writes = [(AT, NOW)]
+new = bytearray(d)
+for at, was, now in PATCHES:
+    assert d[at:at + 8] == bytes.fromhex(was), 'not the bluetoothd this was written for (offset 0x%x: %s)' % (at, d[at:at + 8].hex())
+    new[at:at + 8] = now
+writes = [(at, now) for at, _, now in PATCHES]
 p = 32
 for _ in range(struct.unpack_from('<I', d, 16)[0]):
     cmd, size = struct.unpack_from('<II', d, p)
@@ -21,12 +29,12 @@ for i in range(struct.unpack_from('>I', d, sig + 8)[0]):
         continue
     hashes, limit = struct.unpack_from('>I', d, b + 16)[0], struct.unpack_from('>I', d, b + 32)[0]
     length, kind, _, shift = struct.unpack_from('>4B', d, b + 36)
-    page = AT >> shift
-    span = slice(page << shift, min((page + 1) << shift, limit))
     h = lambda x: (hashlib.sha1 if kind == 1 else hashlib.sha256)(x).digest()[:length]
-    at = b + hashes + page * length
-    assert h(d[span]) == d[at:at + length], 'code hash does not match the file'
-    writes.append((at, h(new[span])))
+    for page in sorted({at >> shift for at, _, _ in PATCHES}):
+        span = slice(page << shift, min((page + 1) << shift, limit))
+        at = b + hashes + page * length
+        assert h(d[span]) == d[at:at + length], 'code hash does not match the file'
+        writes.append((at, h(bytes(new[span]))))
 os.makedirs(out, exist_ok=True)
 with open(os.path.join(out, 'bt.dd'), 'w') as f:
     for at, b in writes:
