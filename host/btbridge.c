@@ -48,6 +48,31 @@ static void note(int from_ios, const uint8_t *p, int n) {
 	else if (acl++ < 50 || !(acl % 500)) { stamp(); printf("%s data type %d len %d (%lu)\n", from_ios ? "ios" : "chip", p[0], n, acl); }
 }
 
+/* What iOS's stack insists on and this chip does not offer is made up here:
+ *  - "default erroneous data reporting": claimed in the chip's lists of commands and features, its two commands answered here;
+ *  - "read periodic advertiser list size" (204a): it counts as a command of the newer ("extended") advertising set, after which this chip
+ *    refuses the older scanning and advertising commands iOS goes on to use ("command disallowed"): answered here (8);
+ *  - Broadcom's vendor commands (opcodes fc00 up; this chip is Qualcomm's and answers "unknown command", which restarts the stack): "done".
+ *    Nothing reaches the chip, so whatever they would have set up (antenna, coexistence, audio routing) is not set up. */
+static void claim(uint8_t *p, int n) {
+	if (n < 8 || p[0] != 4 || p[1] != 0x0e || p[6]) return;
+	int op = p[4] | p[5] << 8;
+	if (op == 0x1002 && n >= 7 + 64) p[7 + 18] |= 0x0c;
+	if (op == 0x1003 && n >= 7 + 8) p[7 + 5] |= 0x20;
+}
+
+static int answered(int c, const uint8_t *p) {
+	int op = p[0] == 1 ? p[1] | p[2] << 8 : 0;
+	if (op != 0x0c5a && op != 0x0c5b && op != 0x204a && op < 0xfc00) return 0;
+	uint8_t e[24] = { 4, 0x0e, 4, 1, p[1], p[2], 0, 0 };
+	int n = op == 0x0c5a ? 8 : 7;
+	if (op >= 0xfc00) { e[7] = p[3] ? p[4] : 0; n = 24; }	/* its first byte (a sub-command) back, and room for whatever is read after it */
+	if (op == 0x204a) { e[7] = 8; n = 8; }
+	e[2] = n - 3;
+	stamp(); printf("cmd %04x len %d sub %02x answered here\n", op, p[3], p[3] ? p[4] : 0);
+	return write(c, e, n) == n;
+}
+
 static void serve(int c) {
 	int h = hci_open();
 	if (h < 0) { printf("hci0 user channel: %s\n", strerror(errno)); return; }
@@ -64,7 +89,7 @@ static void serve(int c) {
 			while (o < have && (len = h4_length(in + o, have - o)) != 0) {
 				if (len < 0) { stamp(); printf("not H4 from iOS: byte %02x dropped\n", in[o]); o++; continue; }
 				note(1, in + o, len);
-				if (write(h, in + o, len) != len) { stamp(); printf("hci write: %s\n", strerror(errno)); }
+				if (!answered(c, in + o) && write(h, in + o, len) != len) { stamp(); printf("hci write: %s\n", strerror(errno)); }
 				o += len;
 			}
 			memmove(in, in + o, have -= o);
@@ -73,6 +98,7 @@ static void serve(int c) {
 			int n = read(h, pkt, sizeof pkt);
 			if (n <= 0) { stamp(); printf("hci read: %s\n", strerror(errno)); break; }
 			note(0, pkt, n);
+			claim(pkt, n);
 			if (write(c, pkt, n) != n) break;
 		}
 	}
