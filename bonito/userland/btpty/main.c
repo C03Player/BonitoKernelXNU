@@ -34,10 +34,24 @@ static int dial(const char *host, int port) {
 	inet_pton(AF_INET, host, &a.sin_addr);
 	for (int tries = 0;; tries++) {
 		int s = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+		follow();
 		if (!connect(s, (struct sockaddr *)&a, sizeof a)) { setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on); return s; }
 		if (tries % 30 == 0) say("no host yet: %s", strerror(errno));
 		close(s);
 		sleep(2);
+	}
+}
+
+/* what bluetoothd writes to this file (its launchd job's StandardErrorPath, for tests) goes on to the console */
+static void follow(void) {
+	static int f = -1;
+	static char line[200];
+	static int n, lines;
+	if (f < 0) { f = open("/private/var/tmp/bluetoothd.err", O_RDONLY); if (f < 0) return; }
+	char c;
+	while (lines < 1500 && read(f, &c, 1) == 1) {
+		if (c != '\n') line[n++] = c;
+		if ((c == '\n' && n) || n == sizeof line - 1) { line[n] = 0; say("| %s", line); n = 0; lines++; }
 	}
 }
 
@@ -58,12 +72,13 @@ int main(int argc, char **argv) {
 	if (symlink(name, "/dev/cu.bluetooth")) { say("symlink: %s", strerror(errno)); return 1; }
 	say("/dev/cu.bluetooth is %s, host connected", name);
 	static char b[4096];
-	long out = 0, in = 0, shown = 0;
+	long out = 0, in = 0, shown = 0, idle = 0;
 	for (;;) {
 		struct pollfd p[2] = { { m, POLLIN, 0 }, { s, POLLIN, 0 } };
-		int r = poll(p, 2, 10000);
+		follow();
+		int r = poll(p, 2, 1000);
 		if (r < 0 && errno != EINTR) break;
-		if (r == 0 && out + in != shown) { shown = out + in; say("bytes: %ld from iOS, %ld from the chip", out, in); }
+		if (r == 0 && ++idle % 10 == 0 && out + in != shown) { shown = out + in; say("bytes: %ld from iOS, %ld from the chip", out, in); }
 		if (p[0].revents) { ssize_t n = read(m, b, sizeof b); if (n <= 0) break; if (write(s, b, n) != n) break; out += n; }
 		if (p[1].revents) { ssize_t n = read(s, b, sizeof b); if (n <= 0) break; if (write(m, b, n) != n) break; in += n; }
 	}
