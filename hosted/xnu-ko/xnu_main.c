@@ -91,6 +91,8 @@ static const void *tc_data; static unsigned long tc_size; static void *tc_blob;
  */
 static int wlan;		/* the hosted system has Wi-Fi (boot-arg linux64wifi): describe it in the device tree */
 module_param(wlan, int, 0444);
+static int bt;		/* the host's Bluetooth chip is offered to the hosted system (host/btbridge.c): describe it in the device tree */
+module_param(bt, int, 0444);
 static int fb_width = 1280, fb_height = 800;
 module_param(fb_width, int, 0444);
 module_param(fb_height, int, 0444);
@@ -1012,7 +1014,7 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 		adt_prop_str(&a, "model", gpu_model);
 	adt_node(&a, 1, 0);				/* /options: NVRAM's node (AppleImage4 keeps its nonce seeds there) */
 	adt_prop_str(&a, "name", "options");
-	adt_node(&a, 3, (FB_SIZE ? 1 : 0) + (wlan ? 1 : 0));	/* /arm-io: XNU needs a nonzero SoC base */
+	adt_node(&a, 3, (FB_SIZE ? 1 : 0) + (wlan ? 1 : 0) + (bt ? 1 : 0));	/* /arm-io: XNU needs a nonzero SoC base */
 	adt_prop_str(&a, "name", "arm-io");
 	adt_prop_str(&a, "device_type", "linux64-io");
 	{ u64_t ranges[3] = { 0, 0x7000000000ULL, 0x10000000ULL }; adt_prop(&a, "ranges", ranges, sizeof(ranges)); }
@@ -1032,6 +1034,17 @@ static struct boot_args_v2 *build_boot(unsigned char *base_va, u64_t phys, u64_t
 		adt_prop_str(&a, "name", "wlan");
 		adt_prop_u32(&a, "AAPL,phandle", 0x101);
 		adt_prop_str(&a, "compatible", "linux64,wlan");
+	}
+	if (bt) {
+		/* /arm-io/bluetooth: bluetoothd looks for a service of this name; H4 over a serial port */
+		static const u8 mac[6] = { 0x02, 0x00, 0x5e, 0x10, 0x00, 0x01 };	/* locally administered */
+		adt_node(&a, 6, 0);
+		adt_prop_str(&a, "name", "bluetooth");
+		adt_prop_u32(&a, "AAPL,phandle", 0x102);
+		adt_prop_str(&a, "compatible", "linux64,bluetooth");
+		adt_prop(&a, "local-mac-address", mac, sizeof(mac));
+		adt_prop_u32(&a, "transport-encoding", 1);	/* H4 */
+		adt_prop_u32(&a, "transport-speed", 3000000);
 	}
 	if (a.err) { logs("xnu: ADT overflow"); return 0; }
 	u64_t dt_len = adt_size(&a);

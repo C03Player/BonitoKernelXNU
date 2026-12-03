@@ -68,6 +68,8 @@ if [ -n "$NET" ] && [ -n "$XNU_WIFI" ]; then
 	[ "$XNU_WIFI" = fake ] && F_WIFI=1
 	WIFIHOST_FAKE=$F_WIFI setsid wifihost /tmp/xnusvc.out /tmp/xnusvc.in > /tmp/wifihost.log 2>&1 < /dev/null &
 fi
+# XNU_BT=1 (tests): describe a Bluetooth chip in the device tree (docs: host/btbridge.c)
+[ "${XNU_BT:-}" = 1 ] && SVC="$SVC bt=1"
 # the battery iOS shows is the phone's (xnu-state keeps /tmp/xnustate current)
 STATE=
 command -v xnu-state > /dev/null && { pidof xnu-state > /dev/null || setsid xnu-state /tmp/xnustate > /dev/null 2>&1 < /dev/null & sleep 1; STATE="state_in=/tmp/xnustate"; }

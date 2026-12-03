@@ -1,6 +1,6 @@
-/* btpty [ADDRESS PORT]: ON THE HOSTED iOS (a launch daemon): makes /dev/cu.bluetooth a pseudo-terminal and carries its bytes over TCP to
- * host/btbridge.c on the Linux host, which owns the phone's Bluetooth chip. bluetoothd uses it with
- * BT_HCI_TRANSPORT=H4:POSIX:/dev/cu.bluetooth. */
+/* btpty [ADDRESS PORT]: ON THE HOSTED iOS (a launch daemon): makes the two named pipes of bluetoothd's "virtual controller" driver and
+ * carries their bytes (H4) over TCP to host/btbridge.c on the Linux host, which owns the phone's Bluetooth chip. bluetoothd uses them with
+ * BT_HCI_TRANSPORT=H4:VIRT:/private/var/tmp/bt: it writes to bt-in and reads bt-out. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,7 +14,6 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <termios.h>
 #include <unistd.h>
 
 static void say(const char *fmt, ...) {
@@ -55,34 +54,31 @@ static int dial(const char *host, int port) {
 	}
 }
 
+/* a pipe opened both ways: neither end ever sees end of file or a broken pipe while bluetoothd restarts */
+static int pipe_at(const char *name) {
+	unlink(name);
+	if (mkfifo(name, 0666) || chmod(name, 0666)) return -1;
+	return open(name, O_RDWR | O_NOCTTY);
+}
+
 int main(int argc, char **argv) {
 	signal(SIGPIPE, SIG_IGN);
-	int m = posix_openpt(O_RDWR | O_NOCTTY);
-	if (m < 0 || grantpt(m) || unlockpt(m)) { say("no pseudo-terminal: %s", strerror(errno)); return 1; }
-	const char *name = ptsname(m);
-	int slave = open(name, O_RDWR | O_NOCTTY);	/* kept open, so the master never sees end of file between bluetoothd's opens */
-	struct termios t;
-	tcgetattr(slave, &t);
-	cfmakeraw(&t);
-	tcsetattr(slave, TCSANOW, &t);
-	chmod(name, 0666);
 	int s = dial(argc > 1 ? argv[1] : "192.168.77.1", argc > 2 ? atoi(argv[2]) : 6500);
-	/* the name appears only now: bluetoothd must not talk before the chip can answer */
-	unlink("/dev/cu.bluetooth");
-	if (symlink(name, "/dev/cu.bluetooth")) { say("symlink: %s", strerror(errno)); return 1; }
-	say("/dev/cu.bluetooth is %s, host connected", name);
+	/* the pipes appear only now: bluetoothd must not talk before the chip can answer */
+	int from = pipe_at("/private/var/tmp/bt-in"), to = pipe_at("/private/var/tmp/bt-out");
+	if (from < 0 || to < 0) { say("no named pipes: %s", strerror(errno)); return 1; }
+	say("pipes ready, host connected");
 	static char b[4096];
 	long out = 0, in = 0, shown = 0, idle = 0;
 	for (;;) {
-		struct pollfd p[2] = { { m, POLLIN, 0 }, { s, POLLIN, 0 } };
+		struct pollfd p[2] = { { from, POLLIN, 0 }, { s, POLLIN, 0 } };
 		follow();
 		int r = poll(p, 2, 1000);
 		if (r < 0 && errno != EINTR) break;
 		if (r == 0 && ++idle % 10 == 0 && out + in != shown) { shown = out + in; say("bytes: %ld from iOS, %ld from the chip", out, in); }
-		if (p[0].revents) { ssize_t n = read(m, b, sizeof b); if (n <= 0) break; if (write(s, b, n) != n) break; out += n; }
-		if (p[1].revents) { ssize_t n = read(s, b, sizeof b); if (n <= 0) break; if (write(m, b, n) != n) break; in += n; }
+		if (p[0].revents) { ssize_t n = read(from, b, sizeof b); if (n <= 0) break; if (write(s, b, n) != n) break; out += n; }
+		if (p[1].revents) { ssize_t n = read(s, b, sizeof b); if (n <= 0) break; if (write(to, b, n) != n) break; in += n; }
 	}
 	say("link lost: %s", strerror(errno));
-	unlink("/dev/cu.bluetooth");
 	return 1;	/* launchd starts it again */
 }
