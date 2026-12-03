@@ -22,6 +22,8 @@ jobs:
           codesign -f -s - --entitlements memtest-ent.plist memtest
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -o hfsgrow ../hfsgrow/main.c
           codesign -f -s - --entitlements memtest-ent.plist hfsgrow
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -o btpty ../btpty/main.c
+          codesign -f -s - --entitlements memtest-ent.plist btpty
       - uses: actions/upload-artifact@v4
         with:
           name: persona-stress
@@ -29,4 +31,5 @@ jobs:
             bonito/userland/persona-stress/persona-stress
             bonito/userland/persona-stress/memtest
             bonito/userland/persona-stress/hfsgrow
+            bonito/userland/persona-stress/btpty
           retention-days: 14
