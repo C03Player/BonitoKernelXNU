@@ -5,7 +5,8 @@ from either side (user's report). Not working: after pairing from the iOS side t
 connect. Not tried: accessories, audio. Not yet part of a normal boot.
 
 Pairing from iOS used to fail ("unsuccessful" while the other side still showed the code): the network sharing (PAN) connect fails at once
-(cause unknown), Settings put up an error for it and then ignored the code ("Ignoring authentication request as there's something pending
+(OI status 3471: PAN start fails where it creates a virtual network card, `IOEthernetControllerCreate` in function 0x100299040;
+inferred: this kernel has no driver for that, Apple's IOUserEthernet), Settings put up an error for it and then ignored the code ("Ignoring authentication request as there's something pending
 user interaction"). The patch in `host/bt/prepare.py` reports that connect as under way instead; nothing ever completes it, which is
 (inferred) the spinner.
 
