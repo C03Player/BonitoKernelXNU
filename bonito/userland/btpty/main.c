@@ -29,19 +29,6 @@ static void say(const char *fmt, ...) {
 	if (c >= 0) { write(c, b, n); close(c); }
 }
 
-static int dial(const char *host, int port) {
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
-	inet_pton(AF_INET, host, &a.sin_addr);
-	for (int tries = 0;; tries++) {
-		int s = socket(AF_INET, SOCK_STREAM, 0), on = 1;
-		follow();
-		if (!connect(s, (struct sockaddr *)&a, sizeof a)) { setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on); return s; }
-		if (tries % 30 == 0) say("no host yet: %s", strerror(errno));
-		close(s);
-		sleep(2);
-	}
-}
-
 /* what bluetoothd writes to this file (its launchd job's StandardErrorPath, for tests) goes on to the console */
 static void follow(void) {
 	static int f = -1;
@@ -52,6 +39,19 @@ static void follow(void) {
 	while (lines < 1500 && read(f, &c, 1) == 1) {
 		if (c != '\n') line[n++] = c;
 		if ((c == '\n' && n) || n == sizeof line - 1) { line[n] = 0; say("| %s", line); n = 0; lines++; }
+	}
+}
+
+static int dial(const char *host, int port) {
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+	inet_pton(AF_INET, host, &a.sin_addr);
+	for (int tries = 0;; tries++) {
+		int s = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+		follow();
+		if (!connect(s, (struct sockaddr *)&a, sizeof a)) { setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on); return s; }
+		if (tries % 30 == 0) say("no host yet: %s", strerror(errno));
+		close(s);
+		sleep(2);
 	}
 }
 
