@@ -44,8 +44,23 @@ static void note(int from_ios, const uint8_t *p, int n) {
 	if (from_ios && p[0] == 1) { stamp(); printf("cmd %04x len %d\n", p[1] | p[2] << 8, p[3]); }
 	else if (!from_ios && p[0] == 4 && p[1] == 0x0e && n >= 7) { stamp(); printf("  complete %04x status %02x\n", p[4] | p[5] << 8, p[6]); }
 	else if (!from_ios && p[0] == 4 && p[1] == 0x0f && n >= 7) { stamp(); printf("  status %04x status %02x\n", p[5] | p[6] << 8, p[3]); }
-	else if (!from_ios && p[0] == 4) { if (events++ < 200 || !(events % 500)) { stamp(); printf("  event %02x %02x (%lu)\n", p[1], n > 3 ? p[3] : 0, events); } }
-	else if (acl++ < 50 || !(acl % 500)) { stamp(); printf("%s data type %d len %d (%lu)\n", from_ios ? "ios" : "chip", p[0], n, acl); }
+	else if (!from_ios && p[0] == 4) {	/* events by code; a status or reason only where it cannot be part of an address or a name */
+		int code = p[1], sub = code == 0x3e && n > 3 ? p[3] : -1;
+		if ((code == 0x02 || code == 0x22 || code == 0x2f || sub == 0x02 || sub == 0x0d || code == 0x13) && events++ % 500) return;
+		stamp(); printf("  event %02x", code);
+		if (sub >= 0) printf(" sub %02x", sub);
+		if ((code == 0x03 || code == 0x06 || code == 0x08 || code == 0x36) && n > 3) printf(" status %02x", p[3]);
+		if (code == 0x05 && n > 6) printf(" reason %02x", p[6]);
+		printf("\n");
+	} else if (p[0] == 2 && n >= 10) {	/* data: the L2CAP channel and its first byte (for signalling and security, the message's code) */
+		int cid = p[7] | p[8] << 8, first = (p[2] & 0x30) != 0x10;
+		if (first && (cid <= 7 || acl < 60)) {
+			stamp(); printf("%s data cid %04x code %02x len %d", from_ios ? "ios" : "chip", cid, p[9], n);
+			if ((cid == 6 || cid == 7) && p[9] == 0x05 && n > 10) printf(" pairing failed, reason %02x", p[10]);
+			printf("\n");
+		}
+		acl++;
+	}
 }
 
 /* What iOS's stack insists on and this chip does not offer is made up here:
