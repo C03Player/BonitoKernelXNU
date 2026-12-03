@@ -1,7 +1,13 @@
 # Bluetooth in the hosted iOS
 
-Status 2026-12-03, on a test boot (nothing saved): Settings > Bluetooth switches on and the chip scans (classic inquiry every 5 s, LE
-reports arrive). Not tried: pairing, any device, audio. Not yet part of a normal boot.
+Status 2026-12-03, on test boots (nothing saved): Settings > Bluetooth switches on, finds devices, and pairs with another phone, started
+from either side (user's report). Not working: after pairing from the iOS side the entry spins until Bluetooth is switched off, and does not
+connect. Not tried: accessories, audio. Not yet part of a normal boot.
+
+Pairing from iOS used to fail ("unsuccessful" while the other side still showed the code): the network sharing (PAN) connect fails at once
+(cause unknown), Settings put up an error for it and then ignored the code ("Ignoring authentication request as there's something pending
+user interaction"). The patch in `host/bt/prepare.py` reports that connect as under way instead; nothing ever completes it, which is
+(inferred) the spinner.
 
 Path: bluetoothd (iOS) -> two named pipes -> `bonito/userland/btpty` -> TCP over en0 -> `host/btbridge.c` (Linux) -> `hci0` (WCN3990,
 HCI user channel).
@@ -11,7 +17,7 @@ What it needs:
 - Device tree: `/arm-io/bluetooth` with `local-mac-address` (`XNU_BT=1 xnu-run`).
 - bluetoothd's launch job: `BT_HCI_TRANSPORT=VIRT:VIRT:/private/var/tmp/bt` (its "virtual controller" driver; it writes `bt-in`, reads
   `bt-out`). Its POSIX serial driver wants a kernel control socket, not a tty.
-- bluetoothd patched so that the BlueTool step (Broadcom firmware loading) reports success; the page's CodeDirectory hash is rewritten too,
+- bluetoothd patched (two places, `host/bt/prepare.py`): the PAN connect above, and so that the BlueTool step (Broadcom firmware loading) reports success; the page's CodeDirectory hash is rewritten too,
   or the page is marked invalid and the stack fails (`host/bt/prepare.py`).
 - `/Library/Database` and `/private/var/mobile/Library/MobileBluetooth`, owned by mobile.
 - Made up by `host/btbridge.c`: erroneous data reporting (commands 0c5a/0c5b and its feature bits); LE command 204a (the Qualcomm chip
