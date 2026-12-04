@@ -1,31 +1,68 @@
 /* audiobridge: ON THE PHONE'S LINUX (after host/audio/try.sh): listens on 192.168.77.1:6501 for the iOS audio plug-in
- * (bonito/userland/sweetaudio) and plays what it sends (48 kHz, 16-bit stereo) with aplay. The speakers have no protection here: the
- * volume is turned well down before the amplifiers are switched on, and they are off again when nothing is coming. Logs levels only. */
+ * (bonito/userland/sweetaudio) and plays what it sends (48 kHz, 16-bit stereo) with aplay: to the headphone jack when something is plugged
+ * in, else to the speakers. The speakers have no protection here: the volume is turned well down before the amplifiers are switched on, and
+ * they are off again when nothing is coming. Headphones start quiet too. Logs levels only. */
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <linux/input.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 
 static void sh(const char *c) { if (system(c)) printf("failed: %s\n", c); }
 
+static void set(const char *control, const char *value) {
+	char c[200];
+	snprintf(c, sizeof c, "amixer -q -c 0 cset name='%s' %s", control, value);
+	sh(c);
+}
+
 static void amps(int on) {
-	char c[160];
-	for (int i = 0; i < 2; i++) {
-		snprintf(c, sizeof c, "amixer -q -c 0 cset name='%s AMP Enable Switch' %s", i ? "Bottom" : "Top", on ? "on" : "off");
-		sh(c);
+	set("Top AMP Enable Switch", on ? "on" : "off");
+	set("Bottom AMP Enable Switch", on ? "on" : "off");
+}
+
+/* is something in the headphone jack? The sound card's jack is an input device with switches */
+static int plugged(void) {
+	static int fd = -1;
+	for (int i = 0; fd < 0 && i < 32; i++) {
+		char path[32], name[80] = "";
+		snprintf(path, sizeof path, "/dev/input/event%d", i);
+		int f = open(path, O_RDONLY);
+		if (f < 0) continue;
+		if (ioctl(f, EVIOCGNAME(sizeof name - 1), name) > 0 && strstr(name, "Headset Jack")) fd = f;
+		else close(f);
 	}
+	unsigned long sw[SW_CNT / (8 * sizeof(long)) + 1] = {0};
+	return fd >= 0 && ioctl(fd, EVIOCGSW(sizeof sw), sw) >= 0 && (sw[0] & (1UL << SW_HEADPHONE_INSERT));
+}
+
+/* the one stream in use goes to the headphone codec or to the speaker amplifiers; to be called with nothing playing */
+static void route(int phones) {
+	amps(0);
+	set("SEC_TDM_RX_0 Audio Mixer MultiMedia1", phones ? "off" : "on");
+	set("LPI_MI2S_RX_0 Audio Mixer MultiMedia1", phones ? "on" : "off");
+	set("Digital RX1 MIX1 INP1", phones ? "RX1" : "ZERO");
+	set("Digital RX2 MIX1 INP1", phones ? "RX2" : "ZERO");
+	set("Analog RDAC2 MUX", "RX2");
+	set("Analog HPHL", phones ? "Switch" : "ZERO");
+	set("Analog HPHR", phones ? "Switch" : "ZERO");
+	set("Digital RX1 Digital Volume", "54");	/* 84 is 0 dB */
+	set("Digital RX2 Digital Volume", "54");
+	if (!phones) amps(1);
 }
 
 int main(void) {
 	signal(SIGPIPE, SIG_IGN);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	sh("for s in Top Bottom; do amixer -q -c 0 cset name=\"$s Digital PCM Volume\" 576; amixer -q -c 0 cset name=\"$s Analog PCM Volume\" 10; done");
-	sh("amixer -q -c 0 cset name='SEC_TDM_RX_0 Audio Mixer MultiMedia1' on");
 	int l = socket(AF_INET, SOCK_STREAM, 0), on = 1;
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(6501) };
 	setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
@@ -36,6 +73,7 @@ int main(void) {
 		if (c < 0) continue;
 		printf("iOS connected\n");
 		FILE *p = NULL;
+		int phones = 0;
 		static int16_t b[2048];
 		unsigned long total = 0;	/* of the sound playing now */
 		int peak = 0;
@@ -47,7 +85,8 @@ int main(void) {
 			}
 			ssize_t n = read(c, b, sizeof b);
 			if (n <= 0) break;
-			if (!p) { amps(1); p = popen("aplay -q -t raw -D hw:0,0 -f S16_LE -r 48000 -c 2 --buffer-time=400000", "w"); if (!p) break; setvbuf(p, NULL, _IONBF, 0); printf("playing\n"); }
+			if (p && plugged() != phones) { pclose(p); p = NULL; }	/* plugged or pulled while playing */
+			if (!p) { phones = plugged(); route(phones); p = popen("aplay -q -t raw -D hw:0,0 -f S16_LE -r 48000 -c 2 --buffer-time=400000", "w"); if (!p) break; setvbuf(p, NULL, _IONBF, 0); printf("playing on %s\n", phones ? "headphones" : "speakers"); }
 			for (int k = 0; k < n / 2; k++) if (abs(b[k]) > peak) peak = abs(b[k]);
 			if (fwrite(b, 1, n, p) != (size_t)n) { printf("aplay gone\n"); break; }
 			total += n;

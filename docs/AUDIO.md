@@ -2,8 +2,7 @@
 
 Status 2026-12-04: **sound made by iOS reaches the phone's speakers' driver** on temporary test boots (RAM copy of iOS only, nothing
 saved). Two ringtone previews in Settings and a sound at startup arrived on Linux (3 to 4.5 s each, 16-bit peaks 3635 to 11878) and were
-handed to `aplay`, also with Apple's `VirtualAudio` unmodified. Not yet confirmed by ear for the iOS sounds (the user heard Linux test
-beeps earlier the same day). Not installed in the saved iOS or in slot B.
+handed to `aplay`, also with Apple's `VirtualAudio` unmodified. The user heard it from the speakers. Not installed in the saved iOS or in slot B.
 
 Path: iOS app -> mediaserverd -> VirtualAudio -> our `SweetAudio.driver` (`bonito/userland/sweetaudio`, built by CI) -> TCP
 192.168.77.1:6501 -> `host/audio/audiobridge.c` on Linux -> `aplay`. `host/audio/va-in.sh` (XNU_PRESTART) moves `VirtualAudio.plugin`
@@ -14,8 +13,10 @@ What VirtualAudio needs from the driver:
 - an input device with UID `Hawking` (port `phki`), silence will do: the speaker route asks for a second, mandatory device (`vhaw`) and
   without it every route falls back to `Null_Device` and ringtone previews fail with `Route change failed: nort`.
 
-Open: confirm by ear; volume (Linux holds the amplifiers at -30 dB, and iOS's volume buttons are not connected to it); headphones,
-microphones, calls; whether long playback stays free of dropouts; making it permanent (saved iOS, boot image).
+Headphone jack: iOS knows nothing of it. The receiver reads the sound card's jack switch and sends the same stream to the headphone codec
+(MultiMedia1 -> LPI_MI2S_RX_0, RX1/RX2 -> HPHL/HPHR, -30 dB) instead of the speakers; test beeps ran without errors, not yet confirmed by ear.
+
+Open: volume (Linux holds the amplifiers at -30 dB, and iOS's volume buttons are not connected to it); microphones, calls; whether long playback stays free of dropouts; making it permanent (saved iOS, boot image).
 
 Needed on Linux (`host/audio/try.sh`, then `host/audio/beep.sh` with a WAV in /tmp/beep.wav): qrtr, qrtr-smd and qcom_sysmon before the
 audio processor starts, q6afe-clocks, and `Global_cal.acdb`. Route: "SEC_TDM_RX_0 Audio Mixer MultiMedia1", both amplifiers' "AMP Enable
