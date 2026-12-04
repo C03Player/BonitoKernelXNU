@@ -1,0 +1,16 @@
+#!/bin/sh
+# xnu-media: the host's side of sound and Bluetooth, started by xnu-run once XNU runs. The bridges listen on iOS's link to this host only
+# (192.168.78.1 on xnu0, given by xnu-net) and wait for it. Logs: /tmp/audio-up.log, /tmp/audiobridge.log, /tmp/btbridge.log.
+if [ -f /lib/firmware/qca/crbtfw21.tlv ] && [ -f /features/bt.dd ]; then
+	pidof btbridge > /dev/null || setsid btbridge > /tmp/btbridge.log 2>&1 < /dev/null &
+fi
+# sound: drivers, audio processor (never stopped again: that hung the phone), then the receiver
+if [ -f /audio.tgz ]; then
+	audio-try /audio.tgz > /tmp/audio-up.log 2>&1
+	rm -f /audio.tgz
+fi
+if [ -e /proc/asound/card0 ]; then
+	pidof audiobridge > /dev/null || setsid audiobridge > /tmp/audiobridge.log 2>&1 < /dev/null &
+else
+	echo "xnu-media: no sound card (/tmp/audio-up.log)"
+fi

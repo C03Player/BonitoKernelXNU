@@ -1,0 +1,77 @@
+#!/bin/sh
+# xnu-features DEVICE: what this port adds to iOS's own disk for sound and Bluetooth (docs/AUDIO.md, docs/BLUETOOTH.md), from /features of
+# the boot image, put in before XNU reads the disk (xnu-run: the saved changes, or the snapshot in RAM). Done once: a mark on the volume
+# says which set is in; with the mark there the volume is only read. Exit status 1 only when the disk may not be handed to XNU.
+D=$1; F=/features; V=/mnt/features
+DM="/dm/ld-linux-aarch64.so.1 --library-path /dm /dm/dmsetup"
+[ -f $F/version ] || exit 0
+number() { dd if="$D" bs=1 skip="$1" count=4 2>/dev/null | od -An -tu1 | awk '{ printf "%.0f", $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }'; }
+# the volume may be larger than it was made (bonito/userland/hfsgrow): its size from its header (block size, blocks)
+size=$(awk -v b="$(number 1064)" -v n="$(number 1068)" 'BEGIN { printf "%.0f", b / 512 * n }')
+[ "$size" -gt 0 ] || { echo "xnu-features: no volume on $D"; exit 0; }
+modprobe -q hfsplus; modprobe -q nls_utf8
+DM_DISABLE_UDEV=1 $DM create featvol --noudevsync --table "0 $size linear $D 0" || exit 0
+mkdir -p $V
+close() {
+	sync
+	if grep -q " $V " /proc/mounts; then umount $V || return 1; fi
+	DM_DISABLE_UDEV=1 $DM remove --noudevsync featvol || return 1
+	sync
+}
+want=$(cat $F/version)
+if mount -t hfsplus -o ro /dev/mapper/featvol $V; then
+	have=$(cat $V/private/var/xnufeatures 2>/dev/null)
+	umount $V || exit 1
+	[ "$have" = "$want" ] && { close || exit 1; exit 0; }
+fi
+echo "xnu-features: putting sound and Bluetooth into iOS"
+# the volume's journal first (Linux would ignore it), then the "cleanly unmounted" bit, without which Linux mounts it read-only
+if ! hfsreplay "$D"; then echo "xnu-features: the journal could not be replayed: nothing changed"; close || exit 1; exit 0; fi
+a=$(dd if="$D" bs=1 skip=1030 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
+printf "\\$(printf '%03o' $((a | 1)))" | dd of="$D" bs=1 seek=1030 conv=notrunc 2>/dev/null
+sync
+if mount -t hfsplus -o rw,force /dev/mapper/featvol $V && grep -q " $V hfsplus rw" /proc/mounts; then
+	(
+		set -e
+		# sound: our plug-in first, then Apple's VirtualAudio back on (without ours it was switched off)
+		P=$V/Library/Audio/Plug-Ins
+		mkdir -p $P/HAL
+		rm -rf $P/HAL/SweetAudio.driver
+		tar -xf $F/sweetaudio.tar -C $P/HAL
+		chown -R 0:0 $P/HAL/SweetAudio.driver
+		chmod -R go-w $P/HAL/SweetAudio.driver
+		if [ -d $P/HAL.disabled/VirtualAudio.plugin ]; then mv $P/HAL.disabled/VirtualAudio.plugin $P/HAL/; fi
+		[ -d $P/HAL/VirtualAudio.plugin ]
+		# the link to the host, and Bluetooth over it
+		mkdir -p $V/usr/local/bin
+		cp $F/btpty $V/usr/local/bin/btpty
+		chmod 755 $V/usr/local/bin/btpty
+		L=$V/System/Library/LaunchDaemons
+		cp $F/local.btpty.plist $L/local.btpty.plist
+		chmod 644 $L/local.btpty.plist
+		chown 0:0 $V/usr/local/bin/btpty $L/local.btpty.plist
+		X=$V/usr/sbin/bluetoothd
+		b=$(dd if=$X bs=1 skip=2564148 count=4 2>/dev/null | od -An -tx1 | tr -d " ")
+		case $b in
+		ff8304d1|00008052)	# as shipped, or patched by an earlier set
+			. $F/bt.dd
+			cat $F/com.apple.bluetoothd.plist > $L/com.apple.bluetoothd.plist
+			cat $F/com.apple.BlueTool.plist > $L/com.apple.BlueTool.plist
+			Q=$V/private/var/mobile/Library/Preferences
+			mkdir -p $Q
+			if [ ! -f $Q/com.apple.MobileBluetooth.debug.plist ]; then
+				cp $F/com.apple.MobileBluetooth.debug.plist $Q/
+				chown 501:501 $Q/com.apple.MobileBluetooth.debug.plist
+				chmod 600 $Q/com.apple.MobileBluetooth.debug.plist
+			fi
+			for d in $V/Library/Database $V/private/var/mobile/Library/MobileBluetooth; do mkdir -p $d; chown 501:501 $d; chmod 755 $d; done ;;
+		*)
+			echo "xnu-features: bluetoothd is not the one expected: Bluetooth left alone" ;;
+		esac
+		echo "$want" > $V/private/var/xnufeatures
+	)
+	[ $? = 0 ] && echo "xnu-features: done" || echo "xnu-features: failed part way; it is tried again at the next start"
+else
+	echo "xnu-features: the volume cannot be written"
+fi
+close || { echo "xnu-features: the volume could not be let go: XNU is not started"; exit 1; }

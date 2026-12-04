@@ -1,5 +1,6 @@
 /* btbridge [ADDRESS PORT]: ON THE PHONE's Linux: hci0 (HCI user channel) as an H4 byte stream over TCP, for the hosted iOS's bluetoothd
- * (bonito/userland/btpty). Listens on the iOS side of xnu0 only. Logs each command and its answer; no addresses, no data. */
+ * (bonito/userland/btpty). Listens on iOS's link to this host (xnu0) only: nothing
+ * from another network device reaches it. Logs each command and its answer; no addresses, no data. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -124,9 +125,10 @@ int main(int argc, char **argv) {
 	setvbuf(stdout, 0, _IOLBF, 0);
 	signal(SIGPIPE, SIG_IGN);
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(argc > 2 ? atoi(argv[2]) : 6500) };
-	inet_pton(AF_INET, argc > 1 ? argv[1] : "192.168.77.1", &a.sin_addr);
+	inet_pton(AF_INET, argc > 1 ? argv[1] : "192.168.78.1", &a.sin_addr);
 	int s = socket(AF_INET, SOCK_STREAM, 0), on = 1;
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+	if (setsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, "xnu0", 5)) { perror("xnu0"); return 1; }
 	while (bind(s, (struct sockaddr *)&a, sizeof a)) sleep(1);	/* the address comes with xnu-net */
 	listen(s, 1);
 	printf("listening\n");

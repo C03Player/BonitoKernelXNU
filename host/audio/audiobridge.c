@@ -1,4 +1,4 @@
-/* audiobridge: ON THE PHONE'S LINUX (after host/audio/try.sh): listens on 192.168.77.1:6501 for the iOS audio plug-in
+/* audiobridge: ON THE PHONE'S LINUX (after host/audio/try.sh): listens on 192.168.78.1:6501 (xnu0 only) for the iOS audio plug-in
  * (bonito/userland/sweetaudio) and plays what it sends (48 kHz, 16-bit stereo) with aplay: to the headphone jack when something is plugged
  * in, else to the speakers. The speakers have no protection here: the volume is turned well down before the amplifiers are switched on, and
  * they are off again when nothing is coming. Headphones start quiet too. Logs levels only. */
@@ -22,6 +22,12 @@ static void set(const char *control, const char *value) {
 	char c[200];
 	snprintf(c, sizeof c, "amixer -q -c 0 cset name='%s' %s", control, value);
 	sh(c);
+}
+
+/* the speakers stay well down: amplifiers are switched on only when this has worked */
+static int quiet_speakers(void) {
+	return !system("for s in Top Bottom; do amixer -q -c 0 cset name=\"$s Digital PCM Volume\" 576 && "	/* of 816: -30 dB */
+		"amixer -q -c 0 cset name=\"$s Analog PCM Volume\" 10 || exit 1; done");
 }
 
 static void amps(int on) {
@@ -56,17 +62,20 @@ static void route(int phones) {
 	set("Analog HPHR", phones ? "Switch" : "ZERO");
 	set("Digital RX1 Digital Volume", "54");	/* 84 is 0 dB */
 	set("Digital RX2 Digital Volume", "54");
-	if (!phones) amps(1);
+	if (!phones) { if (quiet_speakers()) amps(1); else printf("the speaker volume could not be set: speakers left off\n"); }
 }
 
 int main(void) {
 	signal(SIGPIPE, SIG_IGN);
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	sh("for s in Top Bottom; do amixer -q -c 0 cset name=\"$s Digital PCM Volume\" 576; amixer -q -c 0 cset name=\"$s Analog PCM Volume\" 10; done");
+	quiet_speakers();
 	int l = socket(AF_INET, SOCK_STREAM, 0), on = 1;
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(6501) };
 	setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-	if (bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 1)) { perror("listen"); return 1; }
+	inet_pton(AF_INET, "192.168.78.1", &a.sin_addr);
+	if (setsockopt(l, SOL_SOCKET, SO_BINDTODEVICE, "xnu0", 5)) { perror("xnu0"); return 1; }
+	while (bind(l, (struct sockaddr *)&a, sizeof a)) sleep(1);	/* the address comes with xnu-net */
+	if (listen(l, 1)) { perror("listen"); return 1; }
 	printf("listening\n");
 	for (;;) {
 		int c = accept(l, NULL, NULL);

@@ -1,9 +1,11 @@
-/* btpty [ADDRESS PORT]: ON THE HOSTED iOS (a launch daemon): makes the two named pipes of bluetoothd's "virtual controller" driver and
+/* btpty [ADDRESS PORT]: ON THE HOSTED iOS (a launch daemon): first gives xh0, the kernel's link to the Linux host, its address (the
+ * sound plug-in uses that link too). Then makes the two named pipes of bluetoothd's "virtual controller" driver and
  * carries their bytes (H4) over TCP to host/btbridge.c on the Linux host, which owns the phone's Bluetooth chip. bluetoothd uses them with
  * BT_HCI_TRANSPORT=H4:VIRT:/private/var/tmp/bt: it writes to bt-in and reads bt-out. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -12,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -26,6 +29,27 @@ static void say(const char *fmt, ...) {
 	b[n++] = '\n';
 	int c = open("/dev/console", O_WRONLY | O_NOCTTY);
 	if (c >= 0) { write(c, b, n); close(c); }
+}
+
+/* xh0 is 192.168.78.2, the host 192.168.78.1 (host/initramfs/xnu-net). Nothing else configures it. */
+#ifndef SIOCPROTOATTACH
+#define SIOCPROTOATTACH _IOWR('i', 80, struct ifreq)
+#endif
+struct alias { char name[IFNAMSIZ]; struct sockaddr_in address, broadcast, mask; };	/* struct in_aliasreq, not in the iOS SDK */
+
+static void link_up(void) {
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	struct ifreq r = {0};
+	strlcpy(r.ifr_name, "xh0", sizeof r.ifr_name);
+	if (ioctl(s, SIOCPROTOATTACH, &r) && errno != EEXIST) say("xh0: no IPv4: %s", strerror(errno));
+	struct alias a = {0};
+	strlcpy(a.name, "xh0", sizeof a.name);
+	struct sockaddr_in *f[3] = { &a.address, &a.broadcast, &a.mask };
+	const char *v[3] = { "192.168.78.2", "192.168.78.255", "255.255.255.0" };
+	for (int i = 0; i < 3; i++) { f[i]->sin_len = sizeof *f[i]; f[i]->sin_family = AF_INET; inet_pton(AF_INET, v[i], &f[i]->sin_addr); }
+	if (ioctl(s, _IOW('i', 26, struct alias), &a)) say("xh0: no address: %s", strerror(errno));
+	else say("xh0 is %s", v[0]);
+	close(s);
 }
 
 /* what bluetoothd writes to this file (its launchd job's StandardErrorPath, for tests) goes on to the console */
@@ -63,7 +87,8 @@ static int pipe_at(const char *name) {
 
 int main(int argc, char **argv) {
 	signal(SIGPIPE, SIG_IGN);
-	int s = dial(argc > 1 ? argv[1] : "192.168.77.1", argc > 2 ? atoi(argv[2]) : 6500);
+	link_up();
+	int s = dial(argc > 1 ? argv[1] : "192.168.78.1", argc > 2 ? atoi(argv[2]) : 6500);
 	/* the pipes appear only now: bluetoothd must not talk before the chip can answer */
 	int from = pipe_at("/private/var/tmp/bt-in"), to = pipe_at("/private/var/tmp/bt-out");
 	if (from < 0 || to < 0) { say("no named pipes: %s", strerror(errno)); return 1; }

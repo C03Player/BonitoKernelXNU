@@ -46,6 +46,11 @@ if [ "$H" = "H+" ] || [ "$H" = "HX" ]; then
 		# patches to iOS's code, into the snapshot in RAM, before XNU reads it (never into the saved changes). XNU_PATCH=0 leaves iOS as it is.
 		[ "${XNU_PATCH:-1}" = 1 ] && [ -f /etc/iospatch.list ] && iospatch /dev/mapper/iosroot /etc/iospatch.list
 		[ "$SAVE" = 1 ] && { xnu-save open "$D" || exit 1; }
+		# sound and Bluetooth (host/initramfs/xnu-features): into the saved changes, or the snapshot in RAM. XNU_FEATURES=0 leaves them out.
+		if [ "${XNU_FEATURES:-1}" = 1 ] && command -v xnu-features > /dev/null; then
+			T=/dev/mapper/iosroot; [ -e /dev/mapper/iossaved ] && T=/dev/mapper/iossaved
+			xnu-features $T || exit 1
+		fi
 		# XNU_PRESTART=script (tests): changes the root disk (its argument) before XNU reads it
 		[ -n "$XNU_PRESTART" ] && { sh "$XNU_PRESTART" /dev/mapper/iosroot || exit 1; }
 	fi
@@ -68,8 +73,10 @@ if [ -n "$NET" ] && [ -n "$XNU_WIFI" ]; then
 	[ "$XNU_WIFI" = fake ] && F_WIFI=1
 	WIFIHOST_FAKE=$F_WIFI setsid wifihost /tmp/xnusvc.out /tmp/xnusvc.in > /tmp/wifihost.log 2>&1 < /dev/null &
 fi
-# XNU_BT=1 (tests): describe a Bluetooth chip in the device tree (docs: host/btbridge.c)
-[ "${XNU_BT:-}" = 1 ] && SVC="$SVC bt=1"
+# Bluetooth (docs/BLUETOOTH.md): a chip in the device tree, when the image has the firmware and iOS's side. XNU_BT=0 leaves it out.
+BTARGS=
+: ${XNU_BT=$([ -f /features/bt.dd ] && [ -f /lib/firmware/qca/crbtfw21.tlv ] && [ "${XNU_FEATURES:-1}" = 1 ] && echo 1)}
+[ "$XNU_BT" = 1 ] && { SVC="$SVC bt=1"; BTARGS=wlan.debug.generate-mac; }
 # the battery iOS shows is the phone's (xnu-state keeps /tmp/xnustate current)
 STATE=
 command -v xnu-state > /dev/null && { pidof xnu-state > /dev/null || setsid xnu-state /tmp/xnustate > /dev/null 2>&1 < /dev/null & sleep 1; STATE="state_in=/tmp/xnustate"; }
@@ -108,7 +115,7 @@ if [ -c /dev/fb0 ]; then
 		pidof fbcopy > /dev/null || setsid fbcopy /tmp/xnufb > /dev/null 2>&1 < /dev/null &
 	fi
 fi
-A="${FBARGS:+$FBARGS }$A"
+A="${FBARGS:+$FBARGS }${BTARGS:+$BTARGS }$A"
 # XNU_BOOTARGS first: the first occurrence of a boot-arg counts. All of XNU's boot-args have 608 bytes (xnu.ko refuses more).
 A="${XNU_BOOTARGS:+$XNU_BOOTARGS }$A"
 # XNU's memory is one contiguous block, which Linux cannot always put together (seen after much file traffic): then again with the caches
@@ -139,4 +146,6 @@ for C in $CONFIGS; do
 done
 [ -n "$ok" ] || { echo "XNU was not started (/tmp/xnu-insmod.log, dmesg)"; exit 1; }
 [ -n "$FBARGS" ] && { pidof kmsfb > /dev/null || setsid kmsfb > /tmp/kmsfb.log 2>&1 < /dev/null & }
+# the host's side of sound and Bluetooth
+[ "${XNU_FEATURES:-1}" = 1 ] && command -v xnu-media > /dev/null && setsid xnu-media > /tmp/xnu-media.log 2>&1 < /dev/null &
 echo "started (RAM:GPU:split $C)"

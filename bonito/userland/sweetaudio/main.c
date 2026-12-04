@@ -54,7 +54,7 @@ static void *sender(void *unused) {
 		if (h == t) { usleep(5000); continue; }
 		if (s < 0) {
 			struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(6501) };
-			inet_pton(AF_INET, "192.168.77.1", &a.sin_addr);
+			inet_pton(AF_INET, "192.168.78.1", &a.sin_addr);
 			s = socket(AF_INET, SOCK_STREAM, 0);
 			int on = 1;
 			if (s >= 0) setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);

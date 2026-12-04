@@ -95,6 +95,25 @@ if [ -n "${HOSTED_KERNEL:-}" ]; then
 	D=$(command -v dmsetup)
 	cp -L "$D" $(ldd "$D" | grep -oE '/[^ )]+') "$R/dm/"
 	python3 host/mkadtprops.py "$R/lib/firmware/xnu/adtprops.bin"
+	# sound and Bluetooth (docs/AUDIO.md, docs/BLUETOOTH.md): iOS's side from FEATURES (btpty and sweetaudio.tar of CI workflow
+	# persona-stress; bt.dd and plists of host/bt/prepare.py: made from iOS's own files, local only), the host's from work/host/audio.tgz
+	# (host/audio/bundle.sh; to be remade with the kernel)
+	FT=${FEATURES:-/usb/work/features}
+	if [ -f "$FT/bt.dd" ] && [ -f "$FT/sweetaudio.tar" ] && [ -f $W/audio.tgz ]; then
+		mkdir -p "$R/features"
+		cp "$FT"/{btpty,sweetaudio.tar,bt.dd,com.apple.bluetoothd.plist,com.apple.BlueTool.plist,com.apple.MobileBluetooth.debug.plist} "$R/features/"
+		cp bonito/userland/btpty/local.btpty.plist "$R/features/"
+		# which set this is: iOS's disk gets it again when anything in it changes
+		v=$(cat "$R"/features/* host/initramfs/xnu-features | sha256sum | cut -d' ' -f1)
+		echo "$v" > "$R/features/version"
+		cp $W/audio.tgz "$R/audio.tgz"
+		install -m755 host/initramfs/xnu-features "$R/bin/xnu-features"
+		install -m755 host/initramfs/xnu-media "$R/bin/xnu-media"
+		install -m755 host/audio/try.sh "$R/bin/audio-try"
+		gcc -static -O2 -s -o "$R/bin/hfsreplay" host/hfsreplay.c
+	else
+		echo "mkboot: no sound and Bluetooth in this image ($FT, $W/audio.tgz)"
+	fi
 	# patches to iOS's own code (host/iospatches.py), applied by xnu-run to the root disk's snapshot; the list is made from the local
 	# copy of that iOS's shared cache (DYLD) and holds a few of its bytes, so it stays in work/
 	if [ -d "${DYLD:-/usb/work/dyld}" ]; then
