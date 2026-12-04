@@ -14,7 +14,7 @@ What VirtualAudio needs from the driver:
   without it every route falls back to `Null_Device` and ringtone previews fail with `Route change failed: nort`.
 
 Headphone jack: iOS knows nothing of it. The receiver reads the sound card's jack switch and sends the same stream to the headphone codec
-(MultiMedia1 -> LPI_MI2S_RX_0, RX1/RX2 -> HPHL/HPHR, -30 dB) instead of the speakers; test beeps ran without errors, not yet confirmed by ear.
+(MultiMedia1 -> LPI_MI2S_RX_0, RX1/RX2 -> HPHL/HPHR, -30 dB) instead of the speakers; test beeps were heard in the earphones (user, 2026-12-04).
 
 Open: volume (Linux holds the amplifiers at -30 dB, and iOS's volume buttons are not connected to it); microphones, calls; whether long playback stays free of dropouts; making it permanent (saved iOS, boot image).
 
