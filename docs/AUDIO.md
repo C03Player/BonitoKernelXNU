@@ -14,5 +14,6 @@ phone could then only be restarted with the buttons.
    them on a maintenance boot.
    Care: nothing here protects the speakers (no calibration or thermal model in the mainline driver). Keep the volume low.
 2. iOS (open): audio drivers are plug-ins in `/System/Library/Audio/Plug-Ins/HAL` (BTAudioHALPlugin, AppleUSBAudio, ...). Intended: our own
-   such plug-in as a speaker that sends samples to Linux, like the Bluetooth bridge. Unknown: whether mediaserverd loads it, and whether
+   such plug-in as a speaker that sends samples to Linux, like the Bluetooth bridge. They are standard AudioServerPlugIn bundles (factory in Info.plist: CFPlugInFactories, type
+   443ABAB8-E7B3-491A-B985-BEB9187030DB). Unknown: whether mediaserverd loads one of ours, and whether
    iOS's routing will choose it.
