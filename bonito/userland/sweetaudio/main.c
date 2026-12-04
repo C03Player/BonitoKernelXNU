@@ -82,6 +82,21 @@ static AudioStreamBasicDescription format(void) {
 	return f;
 }
 
+/* each property asked about that is not there, said once: what Apple's code would like to know about the device */
+static void missing(const char *how, AudioObjectID o, const AudioObjectPropertyAddress *a) {
+	static struct { AudioObjectID o; UInt32 s, c; } seen[160];
+	static int n;
+	pthread_mutex_lock(&lock);
+	int k = 0;
+	while (k < n && !(seen[k].o == o && seen[k].s == a->mSelector && seen[k].c == a->mScope)) k++;
+	int new = k == n && n < 160;
+	if (new) { seen[n].o = o; seen[n].s = a->mSelector; seen[n].c = a->mScope; n++; }
+	pthread_mutex_unlock(&lock);
+	if (!new) return;
+	UInt32 s = CFSwapInt32HostToBig(a->mSelector), c = CFSwapInt32HostToBig(a->mScope);
+	say("%s: no '%.4s' ('%.4s') on object %u", how, (char *)&s, (char *)&c, o);
+}
+
 /* one property: its value into buf, its size returned; -1: the object has no such property */
 static int property(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 qsize, const void *q, void *buf) {
 	AudioObjectPropertySelector s = a->mSelector;
@@ -190,6 +205,7 @@ static OSStatus change(AudioServerPlugInDriverRef d, AudioObjectID o, UInt64 a, 
 static Boolean has(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t p, const AudioObjectPropertyAddress *a) {
 	_Alignas(16) char b[256];
 	int n = property(o, a, 0, NULL, b);
+	if (n < 0) missing("has", o, a);
 	if (n == (int)sizeof(CFStringRef) && (a->mSelector == kAudioObjectPropertyName || a->mSelector == kAudioObjectPropertyManufacturer ||
 	    a->mSelector == kAudioDevicePropertyDeviceUID || a->mSelector == kAudioDevicePropertyModelUID || a->mSelector == kAudioPlugInPropertyResourceBundle))
 		CFRelease(*(CFTypeRef *)b);
@@ -208,7 +224,7 @@ static int is_string(AudioObjectPropertySelector s) {
 static OSStatus size(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t p, const AudioObjectPropertyAddress *a, UInt32 qs, const void *q, UInt32 *out) {
 	_Alignas(16) char b[256];
 	int n = property(o, a, qs, q, b);
-	if (n < 0) return kAudioHardwareUnknownPropertyError;
+	if (n < 0) { missing("size", o, a); return kAudioHardwareUnknownPropertyError; }
 	if (is_string(a->mSelector)) CFRelease(*(CFTypeRef *)b);
 	*out = n;
 	return 0;
@@ -217,8 +233,7 @@ static OSStatus get(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t p, cons
 	_Alignas(16) char b[256];
 	int n = property(o, a, qs, q, b);
 	if (n < 0) {
-		static int told;
-		if (told++ < 60) say("asked for unknown property '%.4s' of object %u", (char *)&(UInt32){ CFSwapInt32HostToBig(a->mSelector) }, o);
+		missing("get", o, a);
 		return kAudioHardwareUnknownPropertyError;
 	}
 	if ((UInt32)n > room) {
