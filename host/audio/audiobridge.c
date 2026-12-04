@@ -8,7 +8,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include <unistd.h>
 #include <sys/socket.h>
 
@@ -38,22 +37,20 @@ int main(void) {
 		printf("iOS connected\n");
 		FILE *p = NULL;
 		static int16_t b[2048];
-		unsigned long total = 0;
+		unsigned long total = 0;	/* of the sound playing now */
 		int peak = 0;
-		time_t told = 0;
 		for (;;) {
 			struct pollfd f = { c, POLLIN, 0 };
 			if (poll(&f, 1, 1500) == 0) {
-				if (p) { pclose(p); p = NULL; amps(0); printf("quiet\n"); }
+				if (p) { pclose(p); p = NULL; amps(0); printf("quiet after %lu KB, peak %d\n", total / 1024, peak); total = peak = 0; }
 				continue;
 			}
 			ssize_t n = read(c, b, sizeof b);
 			if (n <= 0) break;
-			if (!p) { amps(1); p = popen("aplay -q -t raw -D hw:0,0 -f S16_LE -r 48000 -c 2", "w"); if (!p) break; setvbuf(p, NULL, _IONBF, 0); printf("playing\n"); }
+			if (!p) { amps(1); p = popen("aplay -q -t raw -D hw:0,0 -f S16_LE -r 48000 -c 2 --buffer-time=400000", "w"); if (!p) break; setvbuf(p, NULL, _IONBF, 0); printf("playing\n"); }
 			for (int k = 0; k < n / 2; k++) if (abs(b[k]) > peak) peak = abs(b[k]);
 			if (fwrite(b, 1, n, p) != (size_t)n) { printf("aplay gone\n"); break; }
 			total += n;
-			if (time(NULL) - told >= 5) { printf("%lu KB, peak %d\n", total / 1024, peak); told = time(NULL); peak = 0; }
 		}
 		if (p) { pclose(p); amps(0); }
 		close(c);

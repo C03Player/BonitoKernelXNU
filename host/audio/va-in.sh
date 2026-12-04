@@ -17,9 +17,7 @@ if [ -f /tmp/sweetaudio.tar ]; then
 	rm -rf $P/HAL/SweetAudio.driver; tar -xf /tmp/sweetaudio.tar -C $P/HAL; chown -R 0:0 $P/HAL/SweetAudio.driver; chmod -R go-w $P/HAL/SweetAudio.driver
 	[ -f /tmp/sweetuid ] && sed -i "s|<key>SweetUID</key><string>[^<]*</string>|<key>SweetUID</key><string>$(cat /tmp/sweetuid)</string>|" $P/HAL/SweetAudio.driver/Info.plist
 fi
-# debugging only: /tmp/mediaserverd.plist replaces the launch daemon (e.g. to turn on debug logging)
-[ -f /tmp/mediaserverd.plist ] && cat /tmp/mediaserverd.plist > $V/System/Library/LaunchDaemons/com.apple.mediaserverd.plist
-# debugging only: /tmp/VirtualAudio replaces the plug-in's program (re-signed; e.g. with its debug log lines made to be kept)
+# debugging only: /tmp/VirtualAudio replaces the plug-in's program (re-signed; host/audio/vadebug.py)
 [ -f /tmp/VirtualAudio ] && cat /tmp/VirtualAudio > $P/HAL/VirtualAudio.plugin/VirtualAudio
 ls $P/HAL
 sync; umount $V; DM_DISABLE_UDEV=1 $DM remove --noudevsync appvol; sync
