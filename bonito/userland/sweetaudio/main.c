@@ -1,5 +1,5 @@
-/* SweetAudio.driver: ON THE HOSTED iOS, an audio server plug-in (loaded by mediaserverd) that publishes one stereo output device and sends
- * what is played to it over TCP (48 kHz, 16-bit, interleaved) to host/audio/audiobridge.c on the Linux host, which owns the speakers.
+/* SweetAudio.driver: ON THE HOSTED iOS, an audio server plug-in (loaded by mediaserverd) that publishes a stereo output device (and a
+ * silent input device Apple's routing wants beside it) and sends what is played to the output over TCP (48 kHz, 16-bit, interleaved) to host/audio/audiobridge.c on the Linux host, which owns the speakers.
  * The device's UID and name come from the bundle's Info.plist (SweetUID, SweetName): Apple's VirtualAudio plug-in goes by them
  * (docs/AUDIO.md). The layout of the plug-in follows the AudioServerPlugIn interface; built by .github/workflows/persona-stress.yml. */
 #include <CoreAudio/AudioServerPlugIn.h>
@@ -18,16 +18,18 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-enum { PLUGIN = kAudioObjectPlugInObject, DEVICE = 2, STREAM = 3 };
+/* MIC: a second device that only ever gives silence. VirtualAudio does not route to the speaker unless the input port it gets from the
+ * device with the UID "Hawking" is there too (docs/AUDIO.md) */
+enum { PLUGIN = kAudioObjectPlugInObject, DEVICE = 2, STREAM = 3, MIC = 4, MICSTREAM = 5 };
 #define RATE 48000.0
 #define PERIOD 8192		/* frames between zero time stamps */
 #define RING (1 << 17)		/* samples (frames * 2) */
 
 static AudioServerPlugInHostRef host;
-static CFStringRef uid, name;
+static CFStringRef uid, name, micuid;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static int running;
-static uint64_t anchor, periods;
+static int running[2];			/* the output, the input */
+static uint64_t anchor[2], periods[2];
 static double ticks_per_frame;
 static int16_t ring[RING];
 static _Atomic uint32_t head, tail;	/* written by the IO thread / read by the sender */
@@ -110,34 +112,37 @@ static int property(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32
 	case kAudioObjectPropertyOwner: U32(kAudioObjectUnknown);
 	case kAudioObjectPropertyManufacturer: STR(CFSTR("Sweet"));
 	case kAudioObjectPropertyOwnedObjects:
-	case kAudioPlugInPropertyDeviceList: U32(DEVICE);
+	case kAudioPlugInPropertyDeviceList: { ((UInt32 *)buf)[0] = DEVICE; ((UInt32 *)buf)[1] = MIC; return micuid ? 8 : 4; }
 	case kAudioPlugInPropertyBoxList: return 0;
 	case kAudioPlugInPropertyTranslateUIDToDevice:
-		U32(qsize == sizeof(CFStringRef) && q && CFEqual(*(const CFStringRef *)q, uid) ? DEVICE : kAudioObjectUnknown);
+		if (qsize != sizeof(CFStringRef) || !q) U32(kAudioObjectUnknown);
+		U32(CFEqual(*(const CFStringRef *)q, uid) ? DEVICE : micuid && CFEqual(*(const CFStringRef *)q, micuid) ? MIC : kAudioObjectUnknown);
 	case kAudioPlugInPropertyTranslateUIDToBox: U32(kAudioObjectUnknown);
 	case kAudioPlugInPropertyResourceBundle: STR(CFSTR(""));
 	}
-	if (o == DEVICE) switch (s) {
+	int mic = o == MIC || o == MICSTREAM;
+	if (mic && !micuid) return -1;
+	if (o == DEVICE || o == MIC) switch (s) {
 	case kAudioObjectPropertyBaseClass: U32(kAudioObjectClassID);
 	case kAudioObjectPropertyClass: U32(kAudioDeviceClassID);
 	case kAudioObjectPropertyOwner: U32(PLUGIN);
-	case kAudioObjectPropertyName: STR(name);
+	case kAudioObjectPropertyName: STR(mic ? micuid : name);
 	case kAudioObjectPropertyManufacturer: STR(CFSTR("Sweet"));
-	case kAudioDevicePropertyDeviceUID: STR(uid);
-	case kAudioDevicePropertyModelUID: STR(uid);
+	case kAudioDevicePropertyDeviceUID: STR(mic ? micuid : uid);
+	case kAudioDevicePropertyModelUID: STR(mic ? micuid : uid);
 	case kAudioDevicePropertyTransportType: U32(kAudioDeviceTransportTypeBuiltIn);
-	case kAudioDevicePropertyRelatedDevices: U32(DEVICE);
+	case kAudioDevicePropertyRelatedDevices: U32(o);
 	case kAudioDevicePropertyClockDomain: U32(0);
 	case kAudioDevicePropertyDeviceIsAlive: U32(1);
-	case kAudioDevicePropertyDeviceIsRunning: U32(running > 0);
+	case kAudioDevicePropertyDeviceIsRunning: U32(running[mic] > 0);
 	case kAudioDevicePropertyDeviceCanBeDefaultDevice:
-	case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: U32(out || global);
+	case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: U32(!mic && (out || global));
 	case kAudioDevicePropertyLatency: U32(0);
 	case kAudioDevicePropertySafetyOffset: U32(0);
 	case kAudioDevicePropertyIsHidden: U32(0);
 	case kAudioDevicePropertyZeroTimeStampPeriod: U32(PERIOD);
 	case kAudioObjectPropertyOwnedObjects:
-	case kAudioDevicePropertyStreams: if (out || global) U32(STREAM); return 0;
+	case kAudioDevicePropertyStreams: if (global || (mic ? !out : out)) U32(o + 1); return 0;
 	case kAudioObjectPropertyControlList: return 0;
 	case kAudioDevicePropertyNominalSampleRate: PUT(Float64, RATE);
 	case kAudioDevicePropertyAvailableNominalSampleRates: PUT(AudioValueRange, ((AudioValueRange){ RATE, RATE }));
@@ -153,14 +158,14 @@ static int property(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32
 		return (int)n;
 	}
 	}
-	if (o == STREAM) switch (s) {
+	if (o == STREAM || o == MICSTREAM) switch (s) {
 	case kAudioObjectPropertyBaseClass: U32(kAudioObjectClassID);
 	case kAudioObjectPropertyClass: U32(kAudioStreamClassID);
-	case kAudioObjectPropertyOwner: U32(DEVICE);
+	case kAudioObjectPropertyOwner: U32(o - 1);
 	case kAudioObjectPropertyOwnedObjects: return 0;
 	case kAudioStreamPropertyIsActive: U32(1);
-	case kAudioStreamPropertyDirection: U32(0);
-	case kAudioStreamPropertyTerminalType: U32(kAudioStreamTerminalTypeSpeaker);
+	case kAudioStreamPropertyDirection: U32(mic);
+	case kAudioStreamPropertyTerminalType: U32(mic ? kAudioStreamTerminalTypeMicrophone : kAudioStreamTerminalTypeSpeaker);
 	case kAudioStreamPropertyStartingChannel: U32(1);
 	case kAudioStreamPropertyLatency: U32(0);
 	case kAudioStreamPropertyVirtualFormat:
@@ -250,34 +255,36 @@ static OSStatus set(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t p, cons
 
 static OSStatus start(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 c) {
 	pthread_mutex_lock(&lock);
-	if (!running++) { anchor = mach_absolute_time(); periods = 0; say("start"); }
+	if (!running[o == MIC]++) { anchor[o == MIC] = mach_absolute_time(); periods[o == MIC] = 0; say("start %u", o); }
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
 static OSStatus stop(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 c) {
 	pthread_mutex_lock(&lock);
-	if (running && !--running) say("stop");
+	if (running[o == MIC] && !--running[o == MIC]) say("stop %u", o);
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
 static OSStatus zero(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 c, Float64 *sample, UInt64 *time, UInt64 *seed) {
 	pthread_mutex_lock(&lock);
+	int m = o == MIC;
 	double step = ticks_per_frame * PERIOD;
-	while (mach_absolute_time() >= anchor + (uint64_t)((periods + 1) * step)) periods++;
-	*sample = (Float64)periods * PERIOD;
-	*time = anchor + (uint64_t)(periods * step);
+	while (mach_absolute_time() >= anchor[m] + (uint64_t)((periods[m] + 1) * step)) periods[m]++;
+	*sample = (Float64)periods[m] * PERIOD;
+	*time = anchor[m] + (uint64_t)(periods[m] * step);
 	*seed = 1;
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
 static OSStatus will(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 c, UInt32 op, Boolean *yes, Boolean *inplace) {
-	*yes = op == kAudioServerPlugInIOOperationWriteMix;
+	*yes = op == (o == MIC ? kAudioServerPlugInIOOperationReadInput : kAudioServerPlugInIOOperationWriteMix);
 	*inplace = 1;
 	return 0;
 }
 static OSStatus around(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 c, UInt32 op, UInt32 n, const AudioServerPlugInIOCycleInfo *i) { return 0; }
 static OSStatus io(AudioServerPlugInDriverRef d, AudioObjectID o, AudioObjectID s, UInt32 c, UInt32 op, UInt32 frames, const AudioServerPlugInIOCycleInfo *i, void *main, void *second) {
-	if (op != kAudioServerPlugInIOOperationWriteMix) return 0;
+	if (op == kAudioServerPlugInIOOperationReadInput && o == MIC) memset(main, 0, frames * 8);
+	if (op != kAudioServerPlugInIOOperationWriteMix || o != DEVICE) return 0;
 	const float *in = main;
 	uint32_t h = atomic_load(&head), t = atomic_load(&tail);
 	if (frames * 2 > RING - (h - t)) return 0;
@@ -299,6 +306,8 @@ __attribute__((visibility("default"))) void *SweetAudioFactory(CFAllocatorRef al
 	CFBundleRef b = CFBundleGetBundleWithIdentifier(CFSTR("org.sweet.audio"));
 	uid = b ? CFBundleGetValueForInfoDictionaryKey(b, CFSTR("SweetUID")) : NULL;
 	name = b ? CFBundleGetValueForInfoDictionaryKey(b, CFSTR("SweetName")) : NULL;
+	micuid = b ? CFBundleGetValueForInfoDictionaryKey(b, CFSTR("SweetInputUID")) : NULL;
+	if (micuid) CFRetain(micuid);
 	if (!uid) uid = CFSTR("Speaker");
 	if (!name) name = CFSTR("Speaker");
 	CFRetain(uid);

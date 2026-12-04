@@ -11,4 +11,5 @@
 	<key>AudioServerPlugIn_Network</key><true/>
 	<key>SweetUID</key><string>Speaker</string>
 	<key>SweetName</key><string>Speaker</string>
+	<key>SweetInputUID</key><string>Hawking</string>
 </dict></plist>

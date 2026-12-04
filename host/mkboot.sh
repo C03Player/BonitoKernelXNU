@@ -41,6 +41,7 @@ BT=${BTFW:-/usb/work/btfw}
 if [ -f "$BT/crbtfw21.tlv" ]; then mkdir -p "$R/lib/firmware/qca"; cp "$BT/crbtfw21.tlv" "$BT/crnv21.bin" "$R/lib/firmware/qca/"; fi
 gcc -static -O2 -s -o "$R/bin/btscan" host/btscan.c
 gcc -static -O2 -s -o "$R/bin/btbridge" host/btbridge.c
+gcc -static -O2 -s -o "$R/bin/audiobridge" host/audio/audiobridge.c
 cp "$G/a630_sqe.fw" "$G/a630_gmu.bin" "$F/"
 cp "$G/a615_zap.elf" "$F/sdm670/sargo/a615_zap.mbn"
 # Wi-Fi on the host (host/initramfs/wifi-up): the modem helpers and tools from Debian packages unpacked under WIFIUSER/root,
