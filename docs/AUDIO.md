@@ -1,7 +1,7 @@
 # Speaker support for the hosted iOS
 
-Status 2026-12-03: on the phone's Linux the sound card appears ("Google Pixel 3a") and `aplay` plays through it without errors; whether
-it is audible is not yet confirmed. Nothing on the iOS side.
+Status 2026-12-03: on the phone's Linux the sound card appears ("Google Pixel 3a") and quiet test beeps through `aplay` were heard (user,
+2026-12-04). Nothing on the iOS side.
 
 Needed on Linux (`host/audio/try.sh`, then `host/audio/beep.sh` with a WAV in /tmp/beep.wav): qrtr, qrtr-smd and qcom_sysmon before the
 audio processor starts, q6afe-clocks, and `Global_cal.acdb`. Route: "SEC_TDM_RX_0 Audio Mixer MultiMedia1", both amplifiers' "AMP Enable
