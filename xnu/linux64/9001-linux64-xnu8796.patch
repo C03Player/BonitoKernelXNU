@@ -470,16 +470,30 @@ new file mode 100644
 index 0000000..8993fa8
 --- /dev/null
 +++ b/bsd/dev/linux64_net_link.c
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,234 @@
 +/*
 + * LINUX64: en0 over the host's xnu0 (fki.ko's virtual Ethernet device): Linux owns the radio, gives DHCP and DNS on xnu0 and NATs
 + * (docs/NETWORK.md). The interface is bsd/dev/redwood_net.c's; this is its link driver. Boot-arg linux64net=1.
++ *
++ * With it a second interface, xh0, on the same xnu0: a link between iOS and the host alone, that no setting in iOS switches off (en0 is dead
++ * while it plays Wi-Fi and has not joined). The host's services for sound and Bluetooth are reached over it. Frames are told apart by their
++ * destination address; broadcasts go to both. A user program gives it its address (bonito/userland/btpty). Boot-arg linux64hostlink=0 off.
 + */
 +#include <pexpert/arm64/board_config.h>
 +#include <sys/param.h>
 +#include <sys/systm.h>
 +#include <sys/kpi_mbuf.h>
 +#include <sys/redwood_net.h>
++#include <sys/sockio.h>
++#include <sys/errno.h>
++#include <kern/locks.h>
++#include <libkern/libkern.h>
++#include <net/bpf.h>
++#include <net/ethernet.h>
++#include <net/if.h>
++#include <net/if_ether.h>
++#include <net/if_types.h>
++#include <net/kpi_interface.h>
 +#include <pexpert/pexpert.h>
 +
 +#if defined(SWEET_HOSTED)
@@ -489,6 +503,141 @@ index 0000000..8993fa8
 +extern void MiniIONetworkStackStart(void);      /* iokit/Kernel/arm/MiniIONetworkStack.cpp */
 +
 +static uint8_t l64_tx[REDWOOD_NET_FRAME_MAX], l64_rx[2048];
++
++/* ---- xh0, the link to the host alone --------------------------------------------------------------- */
++
++static const uint8_t l64_host_address[ETHER_ADDR_LEN] = { 0x02, 0x00, 0x5e, 0x77, 0xee, 0x11 };
++static ifnet_t l64_host_ifp;
++static uint8_t l64_host_tx[REDWOOD_NET_FRAME_MAX];
++static LCK_GRP_DECLARE(l64_host_grp, "linux64-hostlink");
++static LCK_MTX_DECLARE(l64_host_lock, &l64_host_grp);   /* l64_host_tx */
++
++static errno_t
++l64_host_output(ifnet_t ifp, mbuf_t packet)
++{
++	size_t length = mbuf_pkthdr_len(packet);
++	bool sent = false;
++
++	if (length <= sizeof(l64_host_tx)) {
++		lck_mtx_lock(&l64_host_lock);
++		if (mbuf_copydata(packet, 0, length, l64_host_tx) == 0) {
++			bpf_tap_out(ifp, DLT_EN10MB, packet, NULL, 0);
++			sent = linux64_net_send(l64_host_tx, length) > 0;
++		}
++		lck_mtx_unlock(&l64_host_lock);
++	}
++	ifnet_stat_increment_out(ifp, sent ? 1 : 0, sent ? (uint32_t)length : 0, sent ? 0 : 1);
++	mbuf_freem(packet);
++	return 0;
++}
++
++/* a frame for xh0, handed up as redwood_net_input() hands en0's */
++static void
++l64_host_input(const uint8_t *frame, size_t length)
++{
++	struct ifnet_stat_increment_param stats = { .packets_in = 1, .bytes_in = (uint32_t)length };
++	unsigned int chunks = 1;
++	mbuf_t packet = NULL;
++	char *header;
++
++	if (mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &packet) != 0) {
++		return;
++	}
++	if (mbuf_copyback(packet, 0, length, frame, MBUF_DONTWAIT) != 0) {
++		mbuf_freem(packet);
++		return;
++	}
++	header = mbuf_data(packet);
++	mbuf_pkthdr_setrcvif(packet, l64_host_ifp);
++	mbuf_pkthdr_setheader(packet, header);
++	mbuf_pkthdr_adjustlen(packet, -ETHER_HDR_LEN);
++	mbuf_setdata(packet, header + ETHER_HDR_LEN, length - ETHER_HDR_LEN);
++	bpf_tap_in(l64_host_ifp, DLT_EN10MB, packet, header, ETHER_HDR_LEN);
++	ifnet_input(l64_host_ifp, packet, &stats);
++}
++
++static errno_t
++l64_host_ioctl(ifnet_t ifp, u_long command, __unused void *data)
++{
++	switch (command) {
++	case SIOCSIFADDR:
++		ifnet_set_flags(ifp, IFF_UP | IFF_RUNNING, IFF_UP | IFF_RUNNING);
++		return 0;
++	case SIOCSIFFLAGS:
++		ifnet_set_flags(ifp, (ifnet_flags(ifp) & IFF_UP) ? IFF_RUNNING : 0, IFF_RUNNING);
++		return 0;
++	case SIOCADDMULTI:
++	case SIOCDELMULTI:
++		return 0;
++	default:
++		return EOPNOTSUPP;
++	}
++}
++
++static void
++l64_host_attach(void)
++{
++	struct ifnet_init_eparams init = {
++		.ver = IFNET_INIT_CURRENT_VERSION,
++		.len = sizeof(init),
++		.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO,
++		.uniqueid = "linux64-xh0",
++		.uniqueid_len = 11,
++		.name = "xh",
++		.unit = 0,
++		.family = IFNET_FAMILY_ETHERNET,
++		.type = IFT_ETHER,
++		.output = l64_host_output,
++		.demux = ether_demux,
++		.add_proto = ether_add_proto,
++		.del_proto = ether_del_proto,
++		.check_multi = ether_check_multi,
++		.framer_extended = ether_frameout_extended,
++		.ioctl = l64_host_ioctl,
++		.broadcast_addr = etherbroadcastaddr,
++		.broadcast_len = ETHER_ADDR_LEN,
++	};
++	ifnet_t ifp = NULL;
++	errno_t error;
++
++	error = ifnet_allocate_extended(&init, &ifp);
++	if (error != 0) {
++		printf("linux64 hostlink: xh0 cannot be made: error %d\n", error);
++		return;
++	}
++	ifnet_set_addrlen(ifp, ETHER_ADDR_LEN);
++	ifnet_set_baudrate(ifp, 100 * 1000 * 1000);
++	ifnet_set_mtu(ifp, ETHERMTU);
++	ifnet_set_flags(ifp, IFF_BROADCAST | IFF_MULTICAST | IFF_SIMPLEX, 0xffff);
++	ifnet_set_hdrlen(ifp, ETHER_HDR_LEN);
++	ifnet_set_offload(ifp, 0);
++	error = ifnet_attach(ifp, NULL);
++	if (error != 0) {
++		printf("linux64 hostlink: xh0 cannot be attached: error %d\n", error);
++		ifnet_release(ifp);
++		return;
++	}
++	ifnet_set_lladdr(ifp, l64_host_address, ETHER_ADDR_LEN);
++	bpfattach(ifp, DLT_EN10MB, ETHER_HDR_LEN);
++	l64_host_ifp = ifp;
++	printf("linux64 hostlink: xh0 attached\n");
++}
++
++/* a frame from xnu0: whose is it? */
++static void
++l64_deliver(const uint8_t *frame, size_t length)
++{
++	if (l64_host_ifp != NULL && length >= ETHER_HDR_LEN && length <= REDWOOD_NET_FRAME_MAX) {
++		if (memcmp(frame, l64_host_address, ETHER_ADDR_LEN) == 0) {
++			l64_host_input(frame, length);
++			return;
++		}
++		if (frame[0] & 1) {
++			l64_host_input(frame, length);
++		}
++	}
++	redwood_net_input(frame, length);
++}
 +
 +/* one thread at a time (redwood_net.c holds its transmit lock) */
 +static bool
@@ -508,7 +657,7 @@ index 0000000..8993fa8
 +	long length;
 +
 +	while (n < 64 && (length = linux64_net_recv(l64_rx, sizeof(l64_rx))) > 0) {
-+		redwood_net_input(l64_rx, (size_t)length);
++		l64_deliver(l64_rx, (size_t)length);
 +		n++;
 +	}
 +	return n;
@@ -544,6 +693,12 @@ index 0000000..8993fa8
 +			}
 +		} else {
 +			redwood_net_attach(&l64_link);
++		}
++		uint32_t hostlink = 1;
++
++		PE_parse_boot_argn("linux64hostlink", &hostlink, sizeof(hostlink));
++		if (hostlink) {
++			l64_host_attach();
 +		}
 +		/* configd's interface namer waits for it before it configures any interface (the direct port starts it from its radio) */
 +		MiniIONetworkStackStart();
