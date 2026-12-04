@@ -24,6 +24,15 @@ jobs:
           codesign -f -s - --entitlements memtest-ent.plist hfsgrow
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -o btpty ../btpty/main.c
           codesign -f -s - --entitlements memtest-ent.plist btpty
+          # the audio plug-in: the plug-in interface's headers are in the macOS SDK only
+          mkdir -p ../sweetaudio/include/CoreAudio ../sweetaudio/include/CoreFoundation ../sweetaudio/SweetAudio.driver
+          M=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks
+          cp $M/CoreAudio.framework/Headers/AudioServerPlugIn.h $M/CoreAudio.framework/Headers/AudioHardwareBase.h ../sweetaudio/include/CoreAudio/
+          cp $M/CoreFoundation.framework/Headers/CFPlugInCOM.h ../sweetaudio/include/CoreFoundation/
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall -bundle -I../sweetaudio/include -framework CoreFoundation -o ../sweetaudio/SweetAudio.driver/SweetAudio ../sweetaudio/main.c
+          cp ../sweetaudio/Info.plist ../sweetaudio/SweetAudio.driver/
+          codesign -f -s - ../sweetaudio/SweetAudio.driver
+          mv ../sweetaudio/SweetAudio.driver . && tar -cf sweetaudio.tar SweetAudio.driver
       - uses: actions/upload-artifact@v4
         with:
           name: persona-stress
@@ -32,4 +41,5 @@ jobs:
             bonito/userland/persona-stress/memtest
             bonito/userland/persona-stress/hfsgrow
             bonito/userland/persona-stress/btpty
+            bonito/userland/persona-stress/sweetaudio.tar
           retention-days: 14
