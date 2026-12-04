@@ -17,3 +17,16 @@ phone could then only be restarted with the buttons.
    such plug-in as a speaker that sends samples to Linux, like the Bluetooth bridge. They are standard AudioServerPlugIn bundles (factory in Info.plist: CFPlugInFactories, type
    443ABAB8-E7B3-491A-B985-BEB9187030DB). Unknown: whether mediaserverd loads one of ours, and whether
    iOS's routing will choose it.
+
+## What iOS's audio service does (2026-12-04, unified log of a temporary boot)
+
+`mediaserverd` runs and loads HAL plug-ins, but MediaExperience waits for the "virtual audio device", times out ("No Audio Device
+Available. This is a serious error.") and system sounds go to `VirtualAudioDevice_Default`, which does not exist. The plug-in that makes that
+device, `VirtualAudio.plugin`, is moved to `/Library/Audio/Plug-Ins/HAL.disabled` by `bonito/tools/sweet-root-tweaks.py` (`audio`):
+with it, mediaserverd crashed without hardware (finding of the direct port).
+
+So a speaker plug-in of our own is not enough by itself. Open: why VirtualAudio crashes and which hardware devices it expects (names, device
+tree `/product/audio`), then provide those from our plug-in. Next step: study its binary and its crash.
+
+Reading iOS logs from Linux: `modprobe nls_utf8 hfsplus`, a read-only dm linear device over `/dev/mapper/iosroot` of exactly the HFS+
+volume's size (volume header at byte 1024), mount, then `host/tracev3.py`.
