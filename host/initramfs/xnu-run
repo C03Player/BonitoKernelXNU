@@ -9,6 +9,8 @@
 # 2026-11-29, fast cores first, put those threads on two slow cores (Settings scroll 15 fps, against 20 in this order). With fewer
 # CPUs: the fast ones first.
 if [ "${XNU_CPUS:-8}" = 8 ]; then L=0,1,2,3,4,5,6,7; else L=6,7,5,4,3,2,1,0; fi
+# sound drivers and the audio processor first (host/initramfs/xnu-media)
+[ "${XNU_FEATURES:-1}" = 1 ] && command -v xnu-media > /dev/null && ! grep -q '^fki ' /proc/modules && xnu-media sound
 grep -q '^fki ' /proc/modules || insmod /hosted/fki.ko cpu_list=${XNU_CPU_LIST:-$L} || exit 1
 # the GPU bridge (docs/GPU-BRIDGE.md): adrenod serves the hosted system's GPU requests on Linux's render node. XNU_GPU=0 leaves it out.
 G=
@@ -147,5 +149,5 @@ done
 [ -n "$ok" ] || { echo "XNU was not started (/tmp/xnu-insmod.log, dmesg)"; exit 1; }
 [ -n "$FBARGS" ] && { pidof kmsfb > /dev/null || setsid kmsfb > /tmp/kmsfb.log 2>&1 < /dev/null & }
 # the host's side of sound and Bluetooth
-[ "${XNU_FEATURES:-1}" = 1 ] && command -v xnu-media > /dev/null && setsid xnu-media > /tmp/xnu-media.log 2>&1 < /dev/null &
+[ "${XNU_FEATURES:-1}" = 1 ] && command -v xnu-media > /dev/null && xnu-media bridges > /tmp/xnu-media.log 2>&1
 echo "started (RAM:GPU:split $C)"
